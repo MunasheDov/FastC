@@ -112,6 +112,11 @@ typedef struct {
     char modal_path[TM_APP_PATH_MAX];
     char modal_input[TM_APP_PATH_MAX];
     i32 modal_is_dir;
+    char browse_req[TM_APP_PATH_MAX];
+    u32 browse_rev;
+    i32 browse_pending;
+    i32 browse_choice;
+    i32 browse_scroll;
 
     i32 find_open;
     char find_query[TM_APP_QUERY_MAX];
@@ -137,6 +142,9 @@ typedef struct {
     u32 op_seen_kind;
     i32 op_reported;
     i64 op_pid;
+    u64 op_rev_seen;
+    i32 last_undo_kind; /* 1 = AppState edit, 2 = file operation */
+    i32 pick_pending;
 
     i32 can_undo;
     i32 can_redo;

@@ -106,6 +106,10 @@ int main(void) {
     cstr_fmt(path, sizeof(path), "%s/dirA/small.txt", root);
     CHECK(os_file_write_all(path, "small\n", 7));
 
+    /* Disposable file for unified Ctrl+Z/Ctrl+Y routing checks in the running UI. */
+    cstr_fmt(path, sizeof(path), "%s/undo-me.txt", root);
+    CHECK(os_file_write_all(path, "undo\n", 5));
+
     /* Running UI (headless) over the local control socket. */
     const char *app_argv[] = { FASTC_TREEMAP_BIN, "--headless", "--root", root, "--ctl-socket", sock, NULL };
     char spawn_err[160];
@@ -188,6 +192,47 @@ int main(void) {
     CHECK(run_cmd(c_back, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(200);
 
+    /* Mouse Back leaves the viewer without undoing lens/preview settings. */
+    const char *c_file_open[] = { FASTC_TREEMAP_BIN, "ctl", "open", "a.txt", NULL };
+    const char *c_mouseback[] = { FASTC_TREEMAP_BIN, "ctl", "mouseback", NULL };
+    CHECK(run_cmd(c_click_prev, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(200);
+    CHECK(run_cmd(c_file_open, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_mouseback, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"viewer_open\":false") != NULL);
+    CHECK(cstr_find(out, "\"preview_enabled\":true") != NULL);
+    CHECK(cstr_find(out, "\"lens\":0") != NULL);
+    const char *c_ctrl_z[] = { FASTC_TREEMAP_BIN, "ctl", "key", "ctrl+z", NULL };
+    const char *c_ctrl_y[] = { FASTC_TREEMAP_BIN, "ctl", "key", "ctrl+y", NULL };
+    CHECK(run_cmd(c_ctrl_z, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(200);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"preview_enabled\":false") != NULL);
+    CHECK(run_cmd(c_ctrl_y, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(200);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"preview_enabled\":true") != NULL);
+    CHECK(run_cmd(c_click_prev, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(200);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"preview_enabled\":false") != NULL);
+
+    /* Ctrl+Z/Y undo and redo file operations when those happened most recently. */
+    const char *c_del_undo[] = { FASTC_TREEMAP_BIN, "ctl", "delete", "undo-me.txt", NULL };
+    CHECK(run_cmd(c_del_undo, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(450);
+    cstr_fmt(path, sizeof(path), "%s/undo-me.txt", root);
+    CHECK(!os_file_exists(path));
+    CHECK(run_cmd(c_ctrl_z, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(450);
+    CHECK(os_file_exists(path));
+    CHECK(run_cmd(c_ctrl_y, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(450);
+    CHECK(!os_file_exists(path));
+
     const char *c_key_h[] = { FASTC_TREEMAP_BIN, "ctl", "key", "h", NULL };
     CHECK(run_cmd(c_hover_body, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(200);
@@ -248,14 +293,34 @@ int main(void) {
     CHECK(run_cmd(c_rescan, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(500);
 
-    /* Toolbar Open dialog: relative paths resolve from root. */
+    /* Toolbar Open: built-in folder browser descends with Tab, typed paths resolve from root. */
     const char *c_open_click[] = { FASTC_TREEMAP_BIN, "ctl", "click", "1191", "22", NULL };
+    const char *c_ctrl_a[] = { FASTC_TREEMAP_BIN, "ctl", "key", "ctrl+a", NULL };
+    const char *c_tab[] = { FASTC_TREEMAP_BIN, "ctl", "key", "tab", NULL };
+    const char *c_ok_key[] = { FASTC_TREEMAP_BIN, "ctl", "key", "enter", NULL };
     CHECK(run_cmd(c_open_click, env_ctl, out, sizeof(out)) == 0);
-    os_sleep_ms(200);
+    os_sleep_ms(350);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"modal\":1") != NULL);
+    CHECK(run_cmd(c_tab, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(350);
+    CHECK(run_cmd(c_ok_key, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    char diraroot[OS_PATH_MAX];
+    cstr_fmt(diraroot, sizeof(diraroot), "%s/dirA", root);
+    CHECK(cstr_find(out, diraroot) != NULL);
+
+    const char *c_root_reset[] = { FASTC_TREEMAP_BIN, "ctl", "root", root, NULL };
+    CHECK(run_cmd(c_root_reset, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_open_click, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_ctrl_a, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(100);
     const char *c_type_sub[] = { FASTC_TREEMAP_BIN, "ctl", "type", "sub", NULL };
     CHECK(run_cmd(c_type_sub, env_ctl, out, sizeof(out)) == 0);
-    os_sleep_ms(200);
-    const char *c_ok_key[] = { FASTC_TREEMAP_BIN, "ctl", "key", "enter", NULL };
+    os_sleep_ms(250);
     CHECK(run_cmd(c_ok_key, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(300);
     CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);

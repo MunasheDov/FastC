@@ -15,6 +15,292 @@ static i32 g_watch_valid;
 static char g_default_root[OS_PATH_MAX];
 static i32 g_default_root_ready;
 
+static const char *svc_default_root(void);
+
+/* ---- Folder browser and native folder picker ---- */
+typedef struct {
+    u32 token;
+    char path[TM_BROWSE_PATH_MAX];
+} TmBrowseReq;
+
+typedef struct {
+    char title[128];
+    char start_dir[OS_PATH_MAX];
+} TmPickReq;
+
+static OsAsyncWorker *g_browse_worker;
+static OsAsyncWorker *g_pick_worker;
+static OsMutex *g_dialog_mu;
+static TmBrowseView g_browse_view;
+static u32 g_browse_rev;
+static u32 g_browse_consumed_rev;
+static u32 g_browse_token;
+static i32 g_browse_has_view;
+static u32 g_pick_token;
+static i32 g_pick_state; /* 0 idle, 1 running, 2 selected, 3 unavailable, 4 cancelled */
+static char g_pick_path[OS_PATH_MAX];
+
+static void svc_dialog_lock(void) {
+    if (g_dialog_mu) os_mutex_lock(g_dialog_mu);
+}
+
+static void svc_dialog_unlock(void) {
+    if (g_dialog_mu) os_mutex_unlock(g_dialog_mu);
+}
+
+static i32 browse_ci_contains(const char *hay, const char *needle) {
+    if (!needle || !needle[0]) return 1;
+    usize nl = (usize)cstr_len(needle);
+    for (const char *h = hay; h && *h; ++h) {
+        usize i = 0;
+        while (i < nl && h[i] &&
+               ascii_lower((u8)h[i]) == ascii_lower((u8)needle[i])) i++;
+        if (i == nl) return 1;
+    }
+    return 0;
+}
+
+static i32 browse_name_cmp(const char *a, const char *b) {
+    while (*a && *b) {
+        char ca = (char)ascii_lower((u8)*a);
+        char cb = (char)ascii_lower((u8)*b);
+        if (ca != cb) return ca < cb ? -1 : 1;
+        a++;
+        b++;
+    }
+    return *a == *b ? 0 : (*a ? 1 : -1);
+}
+
+static void browse_job(const void *raw_req, void *user_ctx) {
+    (void)user_ctx;
+    const TmBrowseReq *req = (const TmBrowseReq *)raw_req;
+    if (!req) return;
+    TmBrowseView v;
+    MemoryZeroStruct(&v);
+    char target[TM_BROWSE_PATH_MAX];
+    cstr_fmt(target, sizeof(target), "%s", req->path);
+    char scan_dir[TM_BROWSE_PATH_MAX];
+    char prefix[TM_BROWSE_NAME_MAX];
+    prefix[0] = '\0';
+    scan_dir[0] = '\0';
+
+    OsStat st;
+    if (target[0] && os_stat(target, &st) && st.exists && st.is_dir) {
+        char real[OS_PATH_MAX];
+        if (os_path_realpath(target, real, sizeof(real)) && real[0]) {
+            cstr_fmt(target, sizeof(target), "%s", real);
+        }
+        v.valid = 1;
+        cstr_fmt(v.path, sizeof(v.path), "%s", target);
+        cstr_fmt(v.dir, sizeof(v.dir), "%s", target);
+        cstr_fmt(scan_dir, sizeof(scan_dir), "%s", target);
+    } else {
+        const char *slash = cstr_find_last_char(target, '/');
+        if (slash) {
+            usize dlen = (usize)(slash - target);
+            if (dlen == 0) {
+                cstr_fmt(scan_dir, sizeof(scan_dir), "/");
+            } else if (dlen == 2 && target[1] == ':') {
+                cstr_fmt(scan_dir, sizeof(scan_dir), "%c:/", target[0]);
+            } else {
+                if (dlen >= sizeof(scan_dir)) dlen = sizeof(scan_dir) - 1;
+                MemoryCopy(scan_dir, target, dlen);
+                scan_dir[dlen] = '\0';
+            }
+            cstr_fmt(prefix, sizeof(prefix), "%s", slash + 1);
+        } else {
+            cstr_fmt(scan_dir, sizeof(scan_dir), ".");
+            cstr_fmt(prefix, sizeof(prefix), "%s", target);
+        }
+        cstr_fmt(v.path, sizeof(v.path), "%s", target);
+        cstr_fmt(v.dir, sizeof(v.dir), "%s", scan_dir);
+    }
+
+    OsDir *d = scan_dir[0] ? os_dir_open(scan_dir) : NULL;
+    if (d) {
+        char ename[512];
+        OsStat cst;
+        u32 seen = 0;
+        while (seen < 4096u && os_dir_next_stat(d, ename, sizeof(ename), &cst)) {
+            seen++;
+            if (ename[0] == '.' || !cst.exists) continue;
+            if (cst.is_dir) {
+                v.dir_count++;
+                if (v.count < TM_BROWSE_MAX && (v.valid || browse_ci_contains(ename, prefix))) {
+                    cstr_fmt(v.entries[v.count], sizeof(v.entries[0]), "%s", ename);
+                    v.is_dir[v.count] = 1;
+                    v.count++;
+                }
+            } else if (cst.is_file) {
+                v.file_count++;
+            }
+        }
+        os_dir_close(d);
+    }
+    for (u32 i = 1; i < v.count; ++i) {
+        char key[TM_BROWSE_NAME_MAX];
+        cstr_fmt(key, sizeof(key), "%s", v.entries[i]);
+        u32 j = i;
+        while (j > 0 && browse_name_cmp(v.entries[j - 1], key) > 0) {
+            cstr_fmt(v.entries[j], sizeof(v.entries[j]), "%s", v.entries[j - 1]);
+            v.is_dir[j] = v.is_dir[j - 1];
+            j--;
+        }
+        cstr_fmt(v.entries[j], sizeof(v.entries[j]), "%s", key);
+        v.is_dir[j] = 1;
+    }
+
+    svc_dialog_lock();
+    if (req->token == g_browse_token) {
+        g_browse_rev++;
+        if (g_browse_rev == 0) g_browse_rev = 1;
+        v.revision = g_browse_rev;
+        g_browse_view = v;
+        g_browse_has_view = 1;
+    }
+    svc_dialog_unlock();
+}
+
+static void svc_browse_normalize(const char *in, char *out, usize cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!in) in = "";
+    while (*in == ' ' || *in == '\t') in++;
+    usize len = (usize)cstr_len(in);
+    while (len > 0 && (in[len - 1] == ' ' || in[len - 1] == '\t')) len--;
+    if (len >= 2 && ((in[0] == '"' && in[len - 1] == '"') || (in[0] == '\'' && in[len - 1] == '\''))) {
+        in++;
+        len -= 2;
+    }
+    if (len == 0) {
+        const char *root = fs_index_current_root();
+        if (!root || !root[0]) root = svc_default_root();
+        cstr_fmt(out, cap, "%s", root ? root : "");
+        return;
+    }
+    char buf[TM_BROWSE_PATH_MAX];
+    usize n = len < sizeof(buf) - 1 ? len : sizeof(buf) - 1;
+    MemoryCopy(buf, in, n);
+    buf[n] = '\0';
+    for (usize i = 0; buf[i]; ++i) {
+        if (buf[i] == '\\') buf[i] = '/';
+    }
+    if (buf[0] == '~' && (buf[1] == '/' || buf[1] == '\0')) {
+        char home[OS_PATH_MAX];
+        home[0] = '\0';
+        if (!os_env_get("HOME", home, sizeof(home)) || !home[0]) {
+            os_env_get("USERPROFILE", home, sizeof(home));
+        }
+        cstr_fmt(out, cap, "%s%s", home, buf + 1);
+        return;
+    }
+    i32 absolute = buf[0] == '/' || (buf[0] && buf[1] == ':');
+    if (absolute) {
+        cstr_fmt(out, cap, "%s", buf);
+    } else {
+        const char *root = fs_index_current_root();
+        if (!root || !root[0]) root = svc_default_root();
+        cstr_fmt(out, cap, "%s/%s", root ? root : "", buf);
+    }
+    usize olen = (usize)cstr_len(out);
+    while (olen > 1 && out[olen - 1] == '/' && !(olen == 3 && out[1] == ':')) {
+        out[olen - 1] = '\0';
+        olen--;
+    }
+}
+
+static void svc_browse_dir(const char *path) {
+    if (!g_browse_worker) return;
+    TmBrowseReq req;
+    MemoryZeroStruct(&req);
+    svc_browse_normalize(path, req.path, sizeof(req.path));
+    svc_dialog_lock();
+    g_browse_token++;
+    if (g_browse_token == 0) g_browse_token = 1;
+    req.token = g_browse_token;
+    svc_dialog_unlock();
+    os_worker_submit(g_browse_worker, &req);
+}
+
+static u32 svc_browse_revision(void) {
+    u32 rev = 0;
+    svc_dialog_lock();
+    rev = g_browse_rev;
+    svc_dialog_unlock();
+    return rev;
+}
+
+static i32 svc_browse_get(TmBrowseView *out) {
+    if (!out) return 0;
+    i32 ok = 0;
+    svc_dialog_lock();
+    if (g_browse_has_view) {
+        *out = g_browse_view;
+        g_browse_consumed_rev = g_browse_rev;
+        ok = 1;
+    }
+    svc_dialog_unlock();
+    return ok;
+}
+
+static void picker_job(const void *raw_req, void *user_ctx) {
+    (void)user_ctx;
+    const TmPickReq *req = (const TmPickReq *)raw_req;
+    if (!req) return;
+    char picked[OS_PATH_MAX];
+    picked[0] = '\0';
+    OsPickResult r = os_pick_folder_dialog(req->title, req->start_dir,
+                                           picked, sizeof(picked));
+    svc_dialog_lock();
+    if (g_pick_state == 1) {
+        if (r == OS_PICK_SELECTED && picked[0]) {
+            cstr_fmt(g_pick_path, sizeof(g_pick_path), "%s", picked);
+            g_pick_state = 2;
+        } else if (r == OS_PICK_CANCELLED) {
+            g_pick_state = 4;
+        } else {
+            g_pick_state = 3;
+        }
+    }
+    svc_dialog_unlock();
+}
+
+static i32 svc_pick_folder_start(const char *title, const char *start_dir) {
+    if (!g_pick_worker) return 0;
+    svc_dialog_lock();
+    if (g_pick_state == 1) {
+        svc_dialog_unlock();
+        return 1;
+    }
+    g_pick_token++;
+    if (g_pick_token == 0) g_pick_token = 1;
+    TmPickReq req;
+    MemoryZeroStruct(&req);
+    cstr_fmt(req.title, sizeof(req.title), "%s", title && title[0] ? title : "Open Folder");
+    cstr_fmt(req.start_dir, sizeof(req.start_dir), "%s", start_dir ? start_dir : "");
+    g_pick_state = 1;
+    g_pick_path[0] = '\0';
+    svc_dialog_unlock();
+    os_worker_submit(g_pick_worker, &req);
+    return 1;
+}
+
+static i32 svc_pick_folder_poll(char *out, u32 cap) {
+    if (!out || cap == 0) return 0;
+    out[0] = '\0';
+    i32 state = 0;
+    svc_dialog_lock();
+    state = g_pick_state;
+    if (state == 2) {
+        cstr_fmt(out, cap, "%s", g_pick_path);
+        g_pick_state = 0;
+    } else if (state == 3 || state == 4) {
+        g_pick_state = 0;
+    }
+    svc_dialog_unlock();
+    return state;
+}
+
 static void svc_watch_refresh(void) {
     g_watch_valid = 0;
     const char *root = fs_index_current_root();
@@ -72,6 +358,12 @@ static i32 svc_needs_redraw(void) {
     if (file_ops_needs_redraw()) dirty = 1;
     if (preview_needs_redraw()) dirty = 1;
     if (treemap_ctl_needs_redraw()) dirty = 1;
+    if (g_browse_worker && os_worker_busy(g_browse_worker)) dirty = 1;
+    if (g_pick_worker && os_worker_busy(g_pick_worker)) dirty = 1;
+    svc_dialog_lock();
+    if (g_browse_has_view && g_browse_rev != g_browse_consumed_rev) dirty = 1;
+    if (g_pick_state != 0) dirty = 1;
+    svc_dialog_unlock();
     i64 now = os_now_ms();
     if (g_watch_valid && now - g_watch_check_ms >= 300) {
         g_watch_check_ms = now;
@@ -108,6 +400,19 @@ void treemap_services_init(const char *app_name, i32 headless, i32 stdio_mode,
     preview_init();
     treemap_ctl_init(app_name, headless, stdio_mode, ctl_enabled, socket_override);
 
+    g_dialog_mu = os_mutex_create();
+    g_browse_worker = os_worker_create("TreemapBrowse", sizeof(TmBrowseReq), browse_job, NULL);
+    if (!headless) {
+        g_pick_worker = os_worker_create("TreemapPicker", sizeof(TmPickReq), picker_job, NULL);
+    }
+    g_browse_rev = 0;
+    g_browse_consumed_rev = 0;
+    g_browse_token = 0;
+    g_browse_has_view = 0;
+    g_pick_token = 0;
+    g_pick_state = 0;
+    g_pick_path[0] = '\0';
+
     g_services.api_version = TM_SERVICES_API_VERSION;
     g_services.struct_size = (u32)sizeof(TreemapServices);
     g_services.files = fs_index_api();
@@ -125,12 +430,29 @@ void treemap_services_init(const char *app_name, i32 headless, i32 stdio_mode,
     g_services.quit_requested = svc_quit_requested;
     g_services.publish_ui = svc_publish_ui;
     g_services.get_ui = svc_get_ui;
+    g_services.browse_dir = svc_browse_dir;
+    g_services.browse_revision = svc_browse_revision;
+    g_services.browse_get = svc_browse_get;
+    g_services.pick_folder_start = svc_pick_folder_start;
+    g_services.pick_folder_poll = svc_pick_folder_poll;
     g_services_ready = 1;
 }
 
 void treemap_services_shutdown(void) {
     if (!g_services_ready) return;
     g_services_ready = 0;
+    if (g_browse_worker) {
+        os_worker_destroy(g_browse_worker);
+        g_browse_worker = NULL;
+    }
+    if (g_pick_worker) {
+        os_worker_destroy(g_pick_worker);
+        g_pick_worker = NULL;
+    }
+    if (g_dialog_mu) {
+        os_mutex_destroy(g_dialog_mu);
+        g_dialog_mu = NULL;
+    }
     treemap_ctl_shutdown();
     preview_shutdown();
     file_ops_shutdown();

@@ -11,9 +11,24 @@
  * Linked only when an app declares `services = treemap, ...` in app.conf. */
 
 enum {
-    TM_SERVICES_API_VERSION = 1u,
+    TM_SERVICES_API_VERSION = 2u,
     TM_UI_STATE_PATH_MAX = 512,
+    TM_BROWSE_MAX = 128,
+    TM_BROWSE_NAME_MAX = 128,
+    TM_BROWSE_PATH_MAX = 1024,
 };
+
+typedef struct {
+    u32 revision;
+    i32 valid;
+    char path[TM_BROWSE_PATH_MAX];
+    char dir[TM_BROWSE_PATH_MAX];
+    u32 count;
+    u32 dir_count;
+    u32 file_count;
+    char entries[TM_BROWSE_MAX][TM_BROWSE_NAME_MAX];
+    u8 is_dir[TM_BROWSE_MAX];
+} TmBrowseView;
 
 typedef struct {
     i32 lens;
@@ -66,6 +81,16 @@ typedef struct TreemapServices {
     i32 (*quit_requested)(void);
     void (*publish_ui)(const TreemapUiState *ui);
     i32 (*get_ui)(TreemapUiState *out);
+    /* Asynchronous folder browser for the Open folder dialog. Paths may be
+     * absolute, root-relative, or ~. Out-of-range/partial paths list matching
+     * subfolders of the nearest existing parent. */
+    void (*browse_dir)(const char *path);
+    u32 (*browse_revision)(void);
+    i32 (*browse_get)(TmBrowseView *out);
+    /* Async native folder picker. start returns 1 when a worker accepted it;
+     * poll returns 0 idle, 1 running, 2 selected, 3 unavailable, 4 cancelled. */
+    i32 (*pick_folder_start)(const char *title, const char *start_dir);
+    i32 (*pick_folder_poll)(char *out, u32 cap);
 } TreemapServices;
 
 #endif

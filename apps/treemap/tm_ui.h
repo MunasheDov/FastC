@@ -204,11 +204,42 @@ static void tm_ui_open_palette(App *app, AppState *st, const char *query) {
     ui_focus(app, NULL);
 }
 
-static void tm_ui_open_folder_modal(App *app, AppState *st) {
+static void tm_ui_open_folder_fallback(AppState *st, const TreemapServices *svc) {
     st->modal = TM_MODAL_ROOT;
-    cstr_fmt(st->modal_path, sizeof(st->modal_path), "%s", st->root);
-    st->modal_input[0] = '\0';
+    const char *start = st->root[0] ? st->root
+                        : (svc && svc->default_root ? svc->default_root() : "");
+    cstr_fmt(st->modal_input, sizeof(st->modal_input), "%s", start ? start : "");
     st->modal_focus_req = 1;
+    st->browse_choice = 0;
+    st->browse_scroll = 0;
+    st->browse_rev = svc && svc->browse_revision ? svc->browse_revision() : 0;
+    st->browse_req[0] = '\0';
+    st->browse_pending = 0;
+    g_browse_have = 0;
+    if (svc && svc->browse_dir && st->modal_input[0]) {
+        cstr_fmt(st->browse_req, sizeof(st->browse_req), "%s", st->modal_input);
+        svc->browse_dir(st->browse_req);
+        st->browse_pending = 1;
+    }
+    st->modal_path[0] = '\0';
+}
+
+static void tm_ui_open_folder_modal(App *app, AppState *st) {
+    const TreemapServices *svc = app->host ? app->host->treemap : NULL;
+    if (svc && svc->pick_folder_start) {
+        const char *start = st->root[0] ? st->root
+                            : (svc->default_root ? svc->default_root() : "");
+        if (svc->pick_folder_start("Open Folder", start ? start : "")) {
+            st->pick_pending = 1;
+            st->modal = TM_MODAL_NONE;
+            st->palette_open = 0;
+            st->menu_kind = TM_MENU_NONE;
+            ui_focus(app, NULL);
+            return;
+        }
+    }
+    tm_ui_open_folder_fallback(st, svc);
+    st->palette_open = 0;
     ui_focus(app, NULL);
 }
 
@@ -433,6 +464,33 @@ static void tm_ui_handle_pointer(App *app, AppState *st, const TreemapServices *
 /* ---- State sync, preview loading, operations ---- */
 static void tm_ui_sync(App *app, AppState *st, const TreemapServices *svc, u64 now_ms) {
     FrameInput *in = &app->input;
+    if (st->pick_pending && svc->pick_folder_poll) {
+        char picked[TM_APP_PATH_MAX];
+        picked[0] = '\0';
+        i32 pr = svc->pick_folder_poll(picked, sizeof(picked));
+        if (pr == 2) {
+            st->pick_pending = 0;
+            if (!picked[0] || !tm_open_root(st, svc, picked, now_ms)) {
+                tm_toast_tone(st, now_ms, UI_ROLE_DANGER, "Unable to open that folder");
+            }
+        } else if (pr == 3) {
+            st->pick_pending = 0;
+            tm_ui_open_folder_fallback(st, svc);
+            ui_focus(app, NULL);
+        } else if (pr == 4 || pr == 0) {
+            st->pick_pending = 0;
+        }
+    }
+    if (svc->browse_revision && svc->browse_get) {
+        u32 rev = svc->browse_revision();
+        if (rev != st->browse_rev || !g_browse_have) {
+            if (svc->browse_get(&g_browse_view)) {
+                st->browse_rev = g_browse_view.revision;
+                g_browse_have = 1;
+                st->browse_pending = 0;
+            }
+        }
+    }
     const char *svc_root = svc->current_root ? svc->current_root() : "";
     if (svc_root && svc_root[0] && !cstr_eq(st->root, svc_root)) {
         tm_root_prefs_store(st);
@@ -507,6 +565,13 @@ static void tm_ui_sync(App *app, AppState *st, const TreemapServices *svc, u64 n
         g_layout_valid = 0;
     }
     if (svc->ops) {
+        if (svc->ops->revision) {
+            u64 rev = svc->ops->revision();
+            if (rev != st->op_rev_seen) {
+                st->op_rev_seen = rev;
+                st->last_undo_kind = 2;
+            }
+        }
         st->can_undo = svc->ops->can_undo() > 0;
         st->can_redo = svc->ops->can_redo() > 0;
         if (st->op_id) {
@@ -559,6 +624,13 @@ static void tm_ui_sync(App *app, AppState *st, const TreemapServices *svc, u64 n
 /* ---- Keyboard shortcuts ---- */
 static void tm_ui_shortcuts(App *app, AppState *st, const TreemapServices *svc, u64 now_ms) {
     FrameInput *in = &app->input;
+    i32 ctrl_early = (in->modifiers & MODIFIER_CTRL) != 0;
+    if (ctrl_early && (key_went_down(in, 'z') || key_went_down(in, 'y'))) {
+        i32 redo = key_went_down(in, 'y') || (in->modifiers & MODIFIER_SHIFT) ||
+                   key_is_held(in, KEY_SHIFT);
+        tm_undo_redo(app, st, svc, redo, now_ms);
+        return;
+    }
     if (st->modal != TM_MODAL_NONE || st->palette_open || st->menu_kind != TM_MENU_NONE) return;
     if (ui_dropdown_is_open(app)) return;
 
@@ -634,14 +706,6 @@ static void tm_ui_shortcuts(App *app, AppState *st, const TreemapServices *svc, 
         ui_focus(app, NULL);
         return;
     }
-    if (ctrl && key_went_down(in, 'z')) {
-        tm_execute_cmd(st, svc, TM_CFG_UNDO, now_ms);
-        return;
-    }
-    if (ctrl && key_went_down(in, 'y')) {
-        tm_execute_cmd(st, svc, TM_CFG_REDO, now_ms);
-        return;
-    }
     if (!ctrl && !alt) {
         if (key_went_down(in, 'p')) {
             undo_push(app, &st->preview_enabled, sizeof(st->preview_enabled));
@@ -651,8 +715,10 @@ static void tm_ui_shortcuts(App *app, AppState *st, const TreemapServices *svc, 
             return;
         }
         if (key_went_down(in, 'g')) {
+            undo_push(app, &st->lens, sizeof(st->lens));
             st->lens = st->lens == TREEMAP_LENS_GIT_DIFF ? TREEMAP_LENS_FILE_TYPE : TREEMAP_LENS_GIT_DIFF;
             st->lens_preview = st->lens;
+            undo_commit(app);
             st->preview_req_valid = 0;
             tm_mark_persist(st);
             return;
@@ -1308,7 +1374,13 @@ static void tm_ui_start(App *app, AppState *st, const TreemapServices *svc) {
     openb->width = ui_px(86.0f);
     openb->height = ui_px(32.0f);
     openb->tooltip = "Open this folder";
+    UIWidget *browseb = ui_button(app, "tm_start_browse", "Browse...");
+    ui_apply_role(browseb, UI_ROLE_SECONDARY);
+    browseb->width = ui_px(96.0f);
+    browseb->height = ui_px(32.0f);
+    browseb->tooltip = "Pick a folder with the system dialog";
     ui_end(app);
+    if (ui_clicked(app, browseb)) tm_ui_open_folder_modal(app, st);
     if (key_went_down(&app->input, KEY_ENTER) && ui_is_focused(app, tb) && st->root_input[0]) {
         if (!tm_open_root(st, svc, st->root_input, now_ms)) {
             tm_toast_tone(st, now_ms, UI_ROLE_DANGER, "Unable to open that folder");
@@ -1576,6 +1648,279 @@ static void tm_ui_text_modal(App *app, AppState *st, const TreemapServices *svc,
     if (!open || st->modal == TM_MODAL_NONE) {
         st->modal = TM_MODAL_NONE;
         ui_focus(app, NULL);
+    }
+}
+
+static void tm_browse_parent(const char *path, char *out, u32 cap) {
+    out[0] = '\0';
+    if (!path || !path[0] || cap < 2) return;
+    char tmp[TM_APP_PATH_MAX];
+    cstr_fmt(tmp, sizeof(tmp), "%s", path);
+    usize len = (usize)cstr_len(tmp);
+    while (len > 1 && tmp[len - 1] == '/') tmp[--len] = '\0';
+    if (cstr_eq(tmp, "/")) return;
+    if (len == 3 && tmp[1] == ':' && tmp[2] == '/') return;
+    const char *slash = cstr_find_last_char(tmp, '/');
+    if (!slash) return;
+    if (slash == tmp) {
+        cstr_fmt(out, cap, "/");
+        return;
+    }
+    if (slash == tmp + 2 && tmp[1] == ':') {
+        if (cap < 4) return;
+        out[0] = tmp[0];
+        out[1] = ':';
+        out[2] = '/';
+        out[3] = '\0';
+        return;
+    }
+    usize n = (usize)(slash - tmp);
+    if (n >= cap) n = cap - 1;
+    MemoryCopy(out, tmp, n);
+    out[n] = '\0';
+}
+
+static void tm_browse_join(const char *dir, const char *name, char *out, u32 cap) {
+    usize n = dir ? (usize)cstr_len(dir) : 0;
+    if (n > 0 && dir[n - 1] == '/') cstr_fmt(out, cap, "%s%s", dir, name ? name : "");
+    else cstr_fmt(out, cap, "%s/%s", dir ? dir : "", name ? name : "");
+}
+
+static void tm_browse_request(AppState *st, const TreemapServices *svc, const char *path) {
+    if (!svc || !svc->browse_dir || !path || !path[0]) return;
+    cstr_fmt(st->browse_req, sizeof(st->browse_req), "%s", path);
+    svc->browse_dir(path);
+    st->browse_pending = 1;
+}
+
+static void tm_ui_browse_modal(App *app, AppState *st, const TreemapServices *svc, u64 now_ms) {
+    const UITheme *th = ui_theme();
+    FrameInput *in = &app->input;
+    i32 ctrl_h = 28;
+    i32 row_h = 24;
+    i32 meta_h = 20;
+    i32 sw = Max(480, app->input.screen_w);
+    i32 sh = Max(360, app->input.screen_h);
+    i32 fw = Clamp(360, sw - 40, 620);
+    i32 chrome_h = 37 + 24 + ctrl_h + ctrl_h + meta_h + 24;
+    i32 max_rows = Clamp(3, (sh - chrome_h - 60) / row_h, 12);
+    i32 count = g_browse_have ? (i32)g_browse_view.count : 0;
+    i32 vis_rows = Min(max_rows, Max(1, count));
+    i32 fh = Clamp(240, chrome_h + vis_rows * row_h, sh - 32);
+    b32 alive = 1;
+    if (!ui_modal_begin(app, "tm_modal_open", (f32)fw, (f32)fh, "Open folder", &alive)) {
+        st->modal = TM_MODAL_NONE;
+        st->browse_pending = 0;
+        ui_focus(app, NULL);
+        return;
+    }
+
+    UIWidget *prow = ui_row(app, "tm_brow_pathrow");
+    prow->width = ui_fill();
+    prow->height = ui_px((f32)(ctrl_h + 2));
+    prow->padding = 0.0f;
+    prow->gap = 6.0f;
+    ui_begin(app, prow);
+    UIWidget *up = ui_button(app, "tm_brow_up", "..");
+    ui_apply_role(up, UI_ROLE_SECONDARY);
+    up->width = ui_px((f32)Max(34, ctrl_h + 8));
+    up->height = ui_px((f32)ctrl_h);
+    up->tooltip = "Parent folder";
+    UIWidget *tb = ui_textbox(app, "tm_modal_input", st->modal_input, (i32)sizeof(st->modal_input));
+    tb->width = ui_fill();
+    tb->height = ui_px((f32)ctrl_h);
+    tb->flags |= UI_MONO;
+    tb->background = th->sunken_bg;
+    tb->border = th->border;
+    tb->tooltip = "Folder path (absolute, relative, or ~)";
+    if (st->modal_focus_req) {
+        ui_focus(app, tb);
+        st->modal_focus_req = 0;
+    }
+    ui_end(app);
+    i32 up_clicked = ui_clicked(app, up);
+    i32 tb_focused = ui_is_focused(app, tb);
+    i32 ctrl_mod = (in->modifiers & MODIFIER_CTRL) != 0;
+    if (ctrl_mod && key_went_down(in, 'u') && (tb_focused || ui_has_text_focus(app))) {
+        st->modal_input[0] = '\0';
+        st->browse_choice = 0;
+        st->browse_scroll = 0;
+        const char *base = st->root[0] ? st->root
+                            : (svc->default_root ? svc->default_root() : "");
+        if (base && base[0]) {
+            st->browse_req[0] = '\0';
+            tm_browse_request(st, svc, base);
+        }
+    }
+
+    if (up_clicked) {
+        const char *base = st->modal_input[0] ? st->modal_input
+                            : (g_browse_have ? g_browse_view.dir : st->root);
+        char parent[TM_APP_PATH_MAX];
+        tm_browse_parent(base, parent, sizeof(parent));
+        if (parent[0]) {
+            cstr_fmt(st->modal_input, sizeof(st->modal_input), "%s", parent);
+            st->browse_choice = 0;
+            st->browse_scroll = 0;
+            tm_browse_request(st, svc, parent);
+        }
+    }
+    char expanded[TM_APP_PATH_MAX];
+    tm_path_expand(svc, st, st->modal_input, expanded, sizeof(expanded));
+    if (expanded[0] && !cstr_eq(expanded, st->browse_req)) {
+        st->browse_choice = 0;
+        st->browse_scroll = 0;
+        tm_browse_request(st, svc, expanded);
+    }
+
+    char info[192];
+    if (st->browse_pending || !g_browse_have) {
+        cstr_fmt(info, sizeof(info), "Loading folders...");
+    } else if (g_browse_view.valid) {
+        cstr_fmt(info, sizeof(info), "%u folders, %u files", g_browse_view.dir_count,
+                 g_browse_view.file_count);
+    } else if (g_browse_view.count > 0) {
+        cstr_fmt(info, sizeof(info), "%u matching folders", g_browse_view.count);
+    } else {
+        cstr_fmt(info, sizeof(info), "No matching folders");
+    }
+    UIWidget *meta = ui_label(app, "tm_brow_meta", "%s", info);
+    meta->width = ui_fill();
+    meta->height = ui_px((f32)meta_h);
+    meta->flags |= UI_ELLIPSIS;
+    meta->color = th->text_muted;
+    if (g_browse_have) meta->tooltip = g_browse_view.dir;
+
+    if (count > 0) {
+        if (key_down_or_repeat(in, KEY_DOWN)) st->browse_choice = (st->browse_choice + 1) % count;
+        if (key_down_or_repeat(in, KEY_UP)) st->browse_choice = (st->browse_choice + count - 1) % count;
+        if (key_down_or_repeat(in, KEY_PAGEDOWN)) {
+            st->browse_choice = Min(count - 1, st->browse_choice + Max(1, max_rows - 1));
+        }
+        if (key_down_or_repeat(in, KEY_PAGEUP)) {
+            st->browse_choice = Max(0, st->browse_choice - Max(1, max_rows - 1));
+        }
+        if (!tb_focused && key_went_down(in, KEY_HOME)) st->browse_choice = 0;
+        if (!tb_focused && key_went_down(in, KEY_END)) st->browse_choice = count - 1;
+        st->browse_choice = Clamp(0, st->browse_choice, count - 1);
+        if (st->browse_choice < st->browse_scroll) st->browse_scroll = st->browse_choice;
+        if (st->browse_choice >= st->browse_scroll + max_rows) {
+            st->browse_scroll = st->browse_choice - max_rows + 1;
+        }
+        st->browse_scroll = Clamp(0, st->browse_scroll, Max(0, count - max_rows));
+    } else {
+        st->browse_choice = 0;
+        st->browse_scroll = 0;
+    }
+    if (in->wheel_y != 0.0f && count > max_rows) {
+        f32 lines = get_scroll_lines(in, max_rows);
+        st->browse_scroll = Clamp(0, st->browse_scroll - (i32)(in->wheel_y * lines), count - max_rows);
+    }
+
+    i32 chosen = -1;
+    UIWidget *list = ui_column(app, "tm_brow_list");
+    list->width = ui_fill();
+    list->height = ui_fill();
+    list->padding = 0.0f;
+    list->gap = 0.0f;
+    ui_begin(app, list);
+    if (count == 0) {
+        UIWidget *none = ui_label(app, "tm_brow_none",
+                                  st->browse_pending ? "Loading..." : "No subfolders here");
+        none->width = ui_fill();
+        none->height = ui_px((f32)row_h);
+        none->color = th->text_dim;
+        none->flags |= UI_ALIGN_LEFT;
+        none->pad_x = 6.0f;
+    } else {
+        i32 end_i = Min(count, st->browse_scroll + max_rows);
+        for (i32 i = st->browse_scroll; i < end_i; ++i) {
+            char key[32];
+            cstr_fmt(key, sizeof(key), "tm_brow_%d", i - st->browse_scroll);
+            UIWidget *b = ui_button(app, key, "%s", g_browse_view.entries[i]);
+            ui_apply_role(b, UI_ROLE_QUIET);
+            b->width = ui_fill();
+            b->height = ui_px((f32)row_h);
+            b->icon = UI_ICON_FOLDER;
+            b->pad_x = 6.0f;
+            b->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
+            if (i == st->browse_choice) b->background = th->row_selected;
+            if (ui_clicked(app, b)) chosen = i;
+        }
+    }
+    ui_end(app);
+
+    i32 cancel_w = Max(72, (i32)(ui_measure_text_px(app, FONT_REGULAR, 14.0f, "Cancel", -1) + 22.0f));
+    i32 open_w = Max(96, (i32)(ui_measure_text_px(app, FONT_REGULAR, 14.0f, "Open folder", -1) + 22.0f));
+    b32 can_open = g_browse_have && g_browse_view.valid && !st->browse_pending;
+    UIWidget *acts = ui_row(app, "tm_brow_acts");
+    acts->width = ui_fill();
+    acts->height = ui_px((f32)ctrl_h);
+    acts->padding = 0.0f;
+    acts->gap = 6.0f;
+    ui_begin(app, acts);
+    UIWidget *sp = ui_column(app, "tm_brow_sp");
+    sp->width = ui_fill();
+    sp->height = ui_px((f32)ctrl_h);
+    UIWidget *cancel = ui_button(app, "tm_modal_cancel", "Cancel");
+    ui_apply_role(cancel, UI_ROLE_SECONDARY);
+    cancel->width = ui_px((f32)cancel_w);
+    cancel->height = ui_px((f32)ctrl_h);
+    UIWidget *openf = ui_button(app, "tm_modal_ok", "Open folder");
+    ui_apply_role(openf, UI_ROLE_PRIMARY);
+    openf->width = ui_px((f32)open_w);
+    openf->height = ui_px((f32)ctrl_h);
+    openf->tooltip = "Open the current folder";
+    if (!can_open) openf->flags |= UI_DISABLED;
+    ui_end(app);
+    i32 cancel_clicked = ui_clicked(app, cancel);
+    i32 open_clicked = ui_clicked(app, openf);
+    i32 enter = key_went_down(in, KEY_ENTER);
+    i32 descend_key = key_went_down(in, KEY_TAB) && count > 0;
+    ui_modal_end(app);
+
+    if (!alive || cancel_clicked) {
+        st->modal = TM_MODAL_NONE;
+        st->browse_pending = 0;
+        ui_focus(app, NULL);
+        return;
+    }
+    if (up_clicked) return;
+    if (chosen >= 0) {
+        descend_key = 1;
+        st->browse_choice = chosen;
+    }
+    if (descend_key && g_browse_have) {
+        i32 idx = Clamp(0, st->browse_choice, (i32)g_browse_view.count - 1);
+        if (idx >= 0 && idx < (i32)g_browse_view.count) {
+            char next[TM_APP_PATH_MAX];
+            tm_browse_join(g_browse_view.dir, g_browse_view.entries[idx], next, sizeof(next));
+            cstr_fmt(st->modal_input, sizeof(st->modal_input), "%s", next);
+            st->browse_choice = 0;
+            st->browse_scroll = 0;
+            tm_browse_request(st, svc, next);
+        }
+        return;
+    }
+    if (open_clicked || enter) {
+        if (open_clicked) {
+            if (!can_open) return;
+            if (!tm_open_root(st, svc, g_browse_view.dir, now_ms)) {
+                tm_toast_tone(st, now_ms, UI_ROLE_DANGER, "Unable to open that folder");
+            }
+        } else {
+            if (!st->modal_input[0]) {
+                tm_set_toast(st, now_ms, "Enter a folder path");
+                return;
+            }
+            if (!tm_open_root(st, svc, st->modal_input, now_ms)) {
+                tm_toast_tone(st, now_ms, UI_ROLE_DANGER, "Unable to open that folder");
+            }
+        }
+        if (st->modal == TM_MODAL_NONE) {
+            st->browse_pending = 0;
+            ui_focus(app, NULL);
+        }
     }
 }
 
@@ -1948,11 +2293,7 @@ static void tm_ui_options_modal(App *app, AppState *st, u64 now_ms) {
 static void tm_ui_modal(App *app, AppState *st, const TreemapServices *svc, u64 now_ms) {
     if (st->modal == TM_MODAL_NONE) return;
     if (st->modal == TM_MODAL_ROOT) {
-        char hint[TM_APP_PATH_MAX + 96];
-        cstr_fmt(hint, sizeof(hint),
-                 "Absolute, root-relative, or ~ path. Current: %s",
-                 st->modal_path[0] ? st->modal_path : st->root);
-        tm_ui_text_modal(app, st, svc, now_ms, "Open folder", "tm_modal_open", hint);
+        tm_ui_browse_modal(app, st, svc, now_ms);
     } else if (st->modal == TM_MODAL_RENAME) {
         tm_ui_text_modal(app, st, svc, now_ms, "Rename", "tm_modal_rename",
                          "New name (no slashes; existing names are never overwritten).");
@@ -1977,13 +2318,13 @@ static void tm_ui_modal(App *app, AppState *st, const TreemapServices *svc, u64 
             { "P", "Toggle preview side panel" },
             { "G", "Toggle Git diff lens" },
             { "R", "Rescan current folder" },
-            { "Ctrl+O", "Open folder dialog" },
+            { "Ctrl+O", "Open folder (native dialog, or built-in browser)" },
             { "Ctrl+,", "Options" },
             { "F1 / ?", "Keyboard shortcuts" },
             { "Delete", "Move selected item to Trash" },
             { "H / Shift+H", "Hide hovered tile / parent folder" },
             { "Folders / Bins", "Toolbar toggles for folder wrappers and binary files" },
-            { "Ctrl+Z / Ctrl+Y", "Undo / redo file operation" },
+            { "Ctrl+Z / Ctrl+Y", "Undo / redo last settings edit or file operation" },
             { "Arrows", "Move selection between tiles" },
             { "Esc", "Back / close overlay" },
         };
@@ -2194,7 +2535,7 @@ static void tm_ui_palette(App *app, AppState *st, const TreemapServices *svc, u6
                 tm_text_click_open(st, svc, path);
             }
         } else {
-            tm_execute_cmd(st, svc, id, now_ms);
+            tm_execute_cmd(app, st, svc, id, now_ms);
         }
     } else if (!pal_open) {
         st->palette_open = 0;
@@ -2433,6 +2774,66 @@ static void tm_ui_toast(App *app, AppState *st, u64 now_ms) {
 }
 
 /* ---- Main frame ---- */
+typedef struct {
+    i32 lens;
+    i32 metric;
+    i32 theme_idx;
+    i32 preview_enabled;
+    i32 hide_wrappers;
+    i32 hide_binaries;
+    i32 hidden_count;
+    char hidden_paths[TM_HIDDEN_MAX][TM_HIDDEN_PATH_MAX];
+    i32 git_diff_style;
+    i32 git_diff_log_scale;
+    f32 git_diff_intensity;
+    f32 git_diff_center_hue;
+    f32 git_diff_center_chroma;
+    f32 chroma_boost;
+    f32 split_ratio;
+    f32 anim_speed;
+} TmStateSnap;
+
+static TmStateSnap g_state_snap;
+
+static void tm_state_snap_take(const AppState *st) {
+    g_state_snap.lens = st->lens;
+    g_state_snap.metric = st->metric;
+    g_state_snap.theme_idx = st->theme_idx;
+    g_state_snap.preview_enabled = st->preview_enabled;
+    g_state_snap.hide_wrappers = st->hide_wrappers;
+    g_state_snap.hide_binaries = st->hide_binaries;
+    g_state_snap.hidden_count = st->hidden_count;
+    MemoryCopy(g_state_snap.hidden_paths, st->hidden_paths, sizeof(st->hidden_paths));
+    g_state_snap.git_diff_style = st->git_diff_style;
+    g_state_snap.git_diff_log_scale = st->git_diff_log_scale;
+    g_state_snap.git_diff_intensity = st->git_diff_intensity;
+    g_state_snap.git_diff_center_hue = st->git_diff_center_hue;
+    g_state_snap.git_diff_center_chroma = st->git_diff_center_chroma;
+    g_state_snap.chroma_boost = st->chroma_boost;
+    g_state_snap.split_ratio = st->split_ratio;
+    g_state_snap.anim_speed = st->anim_speed;
+}
+
+static i32 tm_state_snap_changed(const AppState *st) {
+    if (st->lens != g_state_snap.lens ||
+        st->metric != g_state_snap.metric ||
+        st->theme_idx != g_state_snap.theme_idx ||
+        st->preview_enabled != g_state_snap.preview_enabled ||
+        st->hide_wrappers != g_state_snap.hide_wrappers ||
+        st->hide_binaries != g_state_snap.hide_binaries ||
+        st->hidden_count != g_state_snap.hidden_count ||
+        st->git_diff_style != g_state_snap.git_diff_style ||
+        st->git_diff_log_scale != g_state_snap.git_diff_log_scale) return 1;
+    if (!MemoryMatch(st->hidden_paths, g_state_snap.hidden_paths, sizeof(st->hidden_paths))) return 1;
+    if (f32_abs(st->git_diff_intensity - g_state_snap.git_diff_intensity) > 0.0001f ||
+        f32_abs(st->git_diff_center_hue - g_state_snap.git_diff_center_hue) > 0.01f ||
+        f32_abs(st->git_diff_center_chroma - g_state_snap.git_diff_center_chroma) > 0.0001f ||
+        f32_abs(st->chroma_boost - g_state_snap.chroma_boost) > 0.0001f ||
+        f32_abs(st->split_ratio - g_state_snap.split_ratio) > 0.0001f ||
+        f32_abs(st->anim_speed - g_state_snap.anim_speed) > 0.0001f) return 1;
+    return 0;
+}
+
 static void tm_ui_frame(App *app, AppState *st) {
     const TreemapServices *svc = app->host ? app->host->treemap : NULL;
     FrameInput *in = &app->input;
@@ -2467,6 +2868,7 @@ static void tm_ui_frame(App *app, AppState *st) {
     tm_ui_apply_theme(st);
 
     tm_ui_sync(app, st, svc, now_ms);
+    tm_state_snap_take(st);
     if (g_ghost_count > 0) tm_purge_ghosts(now_ms);
     tm_ui_shortcuts(app, st, svc, now_ms);
     const FileIndexSnapshot *snap = svc->files ? svc->files->acquire() : NULL;
@@ -2514,6 +2916,7 @@ static void tm_ui_frame(App *app, AppState *st) {
         if (psnap) svc->files->release(psnap);
     }
     tm_ui_modal(app, st, svc, now_ms);
+    if (tm_state_snap_changed(st)) st->last_undo_kind = 1;
 
     st->anim_active = st->viewer_open ? 0 : tm_ui_anims_active();
     if (st->splitter_drag || (!st->viewer_open && (st->anim_active || layout_pending))) {

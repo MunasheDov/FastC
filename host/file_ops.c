@@ -56,6 +56,7 @@ typedef struct {
     FoSlot slots[FO_SLOT_MAX];
     u32 slot_head;
     u64 latest_id;
+    u64 revision;
     i32 dirty;
 } OpsState;
 
@@ -706,7 +707,10 @@ static void fo_worker_thread(void *arg) {
                 break;
             }
         }
-        if (ok) fo_journal_save_locked();
+        if (ok) {
+            fo_journal_save_locked();
+            if (job.req.kind != TM_FILEOP_LAUNCH) g_ops.revision++;
+        }
         fo_audit_append(&job.req, ok, ok ? "" : err);
         g_ops.dirty = 1;
         if (g_ops.cond) os_cond_broadcast(g_ops.cond);
@@ -800,6 +804,14 @@ static i32 fo_available(void) {
     return g_ops.ready;
 }
 
+static u64 fo_revision(void) {
+    u64 rev = 0;
+    fo_lock();
+    rev = g_ops.revision;
+    fo_unlock();
+    return rev;
+}
+
 static FileOpsAPI g_file_ops_api = {
     .api_version = 1u,
     .struct_size = (u32)sizeof(FileOpsAPI),
@@ -811,6 +823,7 @@ static FileOpsAPI g_file_ops_api = {
     .can_undo = fo_can_undo,
     .can_redo = fo_can_redo,
     .available = fo_available,
+    .revision = fo_revision,
 };
 
 const FileOpsAPI *file_ops_api(void) {

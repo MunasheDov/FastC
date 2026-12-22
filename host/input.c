@@ -33,6 +33,7 @@ static void input_clear_pending(void) {
     g_rt.in.pending_wheel_y = 0.0f;
     MemoryZero(g_rt.in.pending_text, sizeof(g_rt.in.pending_text));
     g_rt.in.pending_text_len = 0;
+    g_rt.in.pending_modifiers = 0;
 }
 
 void input_append_text(FrameInput *in, const char *txt, int tlen) {
@@ -83,11 +84,12 @@ void input_prefill_frame(FrameInput *in, float dt) {
     if (g_rt.in.pending_text_len > 0) {
         input_append_text(in, (const char *)g_rt.in.pending_text, (int)g_rt.in.pending_text_len);
     }
+    u32 pending_mods = g_rt.in.pending_modifiers;
     input_clear_pending();
 
     MemoryCopy(in->keys_held, g_rt.in.held_keys, sizeof(in->keys_held));
     in->mouse_held = g_rt.in.held_mouse;
-    in->modifiers = 0;
+    in->modifiers = pending_mods;
     if (platform_key_mask_get(in->keys_held, KEY_SHIFT)) in->modifiers |= MODIFIER_SHIFT;
     if (platform_key_mask_get(in->keys_held, KEY_CTRL))  in->modifiers |= MODIFIER_CTRL;
     if (platform_key_mask_get(in->keys_held, KEY_ALT))   in->modifiers |= MODIFIER_ALT;

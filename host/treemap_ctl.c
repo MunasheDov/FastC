@@ -1078,7 +1078,8 @@ static i32 ctl_is_ui_command(const char *cmd) {
            cstr_eq(cmd, "lens") || cstr_eq(cmd, "metric") || cstr_eq(cmd, "preview") ||
            cstr_eq(cmd, "root") || cstr_eq(cmd, "pin") || cstr_eq(cmd, "unpin") ||
            cstr_eq(cmd, "show") || cstr_eq(cmd, "click") || cstr_eq(cmd, "type") ||
-           cstr_eq(cmd, "hover") || cstr_eq(cmd, "key") || cstr_eq(cmd, "back");
+           cstr_eq(cmd, "hover") || cstr_eq(cmd, "key") || cstr_eq(cmd, "back") ||
+           cstr_eq(cmd, "mouseback") || cstr_eq(cmd, "mouseforward");
 }
 
 static void ctl_exec_ui(StrBuf *sb, const char *line) {
@@ -1199,13 +1200,40 @@ static i32 ctl_inject_input(char *work, StrBuf *sb) {
         sb_cstr(sb, "{\"ok\":true,\"cmd\":\"type\"}");
         return 1;
     }
+    if (cstr_eq(cmd, "mouseback") || cstr_eq(cmd, "mouseforward")) {
+        u32 bit = cstr_eq(cmd, "mouseback") ? (1u << MOUSE_BUTTON_BACK)
+                                             : (1u << MOUSE_BUTTON_FORWARD);
+        g_rt.in.pending_mouse_down |= bit;
+        g_rt.in.pending_mouse_up |= bit;
+        g_rt.force_redraw = 1;
+        sb_cstr(sb, cstr_eq(cmd, "mouseback") ? "{\"ok\":true,\"cmd\":\"mouseback\"}"
+                                              : "{\"ok\":true,\"cmd\":\"mouseforward\"}");
+        return 1;
+    }
     if (cstr_eq(cmd, "key")) {
         if (argc < 2) return 0;
-        i32 key = ctl_key_code(argv[1]);
+        const char *kn = argv[1];
+        u32 mods = 0;
+        for (;;) {
+            if (cstr_starts_with(kn, "ctrl+")) {
+                mods |= MODIFIER_CTRL;
+                kn += 5;
+            } else if (cstr_starts_with(kn, "shift+")) {
+                mods |= MODIFIER_SHIFT;
+                kn += 6;
+            } else if (cstr_starts_with(kn, "alt+")) {
+                mods |= MODIFIER_ALT;
+                kn += 4;
+            } else {
+                break;
+            }
+        }
+        i32 key = ctl_key_code(kn);
         if (key <= 0 || key >= 128) {
             sb_cstr(sb, "{\"ok\":false,\"error\":\"unknown key\"}");
             return 1;
         }
+        if (mods) g_rt.in.pending_modifiers |= mods;
         g_rt.in.pending_keys_down[key >> 5] |= (1u << (key & 31));
         g_rt.force_redraw = 1;
         sb_cstr(sb, "{\"ok\":true,\"cmd\":\"key\"}");
@@ -1230,6 +1258,7 @@ static void ctl_execute_line(char *line, char *out, u32 cap, i32 allow_ui) {
     i32 nargs = argc - 1;
     StrBuf sb = sb_from_buf(out, cap);
     if (cstr_eq(cmd, "hover") || cstr_eq(cmd, "click") || cstr_eq(cmd, "rclick") ||
+        cstr_eq(cmd, "mouseback") || cstr_eq(cmd, "mouseforward") ||
         cstr_eq(cmd, "type") || cstr_eq(cmd, "key")) {
         char inj_work[CTL_LINE_MAX];
         cstr_fmt(inj_work, sizeof(inj_work), "%s", line ? line : "");

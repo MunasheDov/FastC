@@ -244,7 +244,69 @@ void undo_push(App *a, void *ptr, usize size) {
     undo_track(a, 0, 0, ptr, size);
 }
 
+b32 undo_perform(App *a, b32 redo) {
+    if (!a || !a->ui) return 0;
+    a->ui->active = 0;
+    undo_commit(a);
+    Undo *h = &a->ui->undo;
+    if (!h->data || h->cursor > h->end || h->end > h->used || h->used > h->capacity) {
+        undo_clear(h);
+        return 0;
+    }
+    if (redo ? h->cursor == h->end : !h->cursor) return 0;
+    usize start = h->cursor;
+    if (!redo) {
+        if (start < sizeof(usize)) {
+            undo_clear(h);
+            return 0;
+        }
+        usize gl = undo_length(h->data + start - sizeof(usize));
+        if (gl < 2 * sizeof(usize) || gl > start) {
+            undo_clear(h);
+            return 0;
+        }
+        start -= gl;
+    }
+    if (h->end - start < sizeof(usize)) {
+        undo_clear(h);
+        return 0;
+    }
+    usize glen = undo_length(h->data + start);
+    if (glen < 2 * sizeof(usize) || glen > h->end - start) {
+        undo_clear(h);
+        return 0;
+    }
+    usize end = start + glen;
+    usize body_end = end - sizeof(usize);
+    for (usize p = start + sizeof(usize); p < body_end;) {
+        if (body_end - p < sizeof(UndoBlock)) {
+            undo_clear(h);
+            return 0;
+        }
+        UndoBlock b = undo_block(h->data + p);
+        p += sizeof b;
+        if (b.size > body_end - p) {
+            undo_clear(h);
+            return 0;
+        }
+        if (b.slot < (u32)h->target_cap && h->targets[b.slot].state &&
+            b.offset <= h->targets[b.slot].size &&
+            b.size <= h->targets[b.slot].size - b.offset) {
+            u8 *dst = h->targets[b.slot].state;
+            for (usize i = 0; i < b.size; i++) {
+                u8 temp = h->data[p + i];
+                h->data[p + i] = dst[b.offset + i];
+                dst[b.offset + i] = temp;
+            }
+        }
+        p += b.size;
+    }
+    h->cursor = redo ? end : start;
+    return 1;
+}
+
 static void undo_shortcuts(App *a) {
+    if (!a || a->custom_undo) return;
     FrameInput *in = &a->input;
     b32 ctrl = ((in->modifiers & MODIFIER_CTRL) != 0) || key_is_held(in, KEY_CTRL);
     b32 key_undo = 0;
@@ -273,62 +335,7 @@ static void undo_shortcuts(App *a) {
     } else {
         return;
     }
-    a->ui->active = 0;
-    undo_commit(a);
-    Undo *h = &a->ui->undo;
-    if (!h->data || h->cursor > h->end || h->end > h->used || h->used > h->capacity) {
-        undo_clear(h);
-        return;
-    }
-    if (redo ? h->cursor == h->end : !h->cursor) return;
-    usize start = h->cursor;
-    if (!redo) {
-        if (start < sizeof(usize)) {
-            undo_clear(h);
-            return;
-        }
-        usize gl = undo_length(h->data + start - sizeof(usize));
-        if (gl < 2 * sizeof(usize) || gl > start) {
-            undo_clear(h);
-            return;
-        }
-        start -= gl;
-    }
-    if (h->end - start < sizeof(usize)) {
-        undo_clear(h);
-        return;
-    }
-    usize glen = undo_length(h->data + start);
-    if (glen < 2 * sizeof(usize) || glen > h->end - start) {
-        undo_clear(h);
-        return;
-    }
-    usize end = start + glen;
-    usize body_end = end - sizeof(usize);
-    for (usize p = start + sizeof(usize); p < body_end;) {
-        if (body_end - p < sizeof(UndoBlock)) {
-            undo_clear(h);
-            return;
-        }
-        UndoBlock b = undo_block(h->data + p);
-        p += sizeof b;
-        if (b.size > body_end - p) {
-            undo_clear(h);
-            return;
-        }
-        if (b.slot < (u32)h->target_cap && h->targets[b.slot].state &&
-            b.offset <= h->targets[b.slot].size &&
-            b.size <= h->targets[b.slot].size - b.offset) {
-            u8 *dst = h->targets[b.slot].state;
-            for (usize i = 0; i < b.size; i++) {
-                u8 temp = h->data[p + i];
-                h->data[p + i] = dst[b.offset + i];
-                dst[b.offset + i] = temp;
-            }
-        }
-        p += b.size;
-    }
-    h->cursor = redo ? end : start;
+    undo_perform(a, redo);
 }
 
 typedef struct {

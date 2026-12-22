@@ -80,6 +80,7 @@ typedef struct {
     float      scroll_lines;
     u8         pending_text[HOST_TEXT_INPUT_MAX];
     u32        pending_text_len;
+    u32        pending_modifiers;
 } InputStaging;
 
 /* Guest-owned execution, UI, guarded arena, and loaded-module metadata. */

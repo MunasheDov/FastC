@@ -18,6 +18,10 @@ typedef struct App {
     FrameInput input;
     const HostAPI *host;
     UIStorage *ui;
+    /* When set, the app owns Ctrl+Z/Ctrl+Y and mouse Back/Forward. The toolkit
+     * still tracks edits and undo_perform() applies them, but does not map the
+     * shortcuts itself. Default 0 keeps toolkit-driven undo for other apps. */
+    b32 custom_undo;
 } App;
 
 typedef enum { UI_SIZE_PX, UI_SIZE_FILL, UI_SIZE_PERCENT, UI_SIZE_TEXT, UI_SIZE_CHILDREN } UISizeKind;
@@ -252,6 +256,9 @@ b32 ui_is_focused(App *, UIWidget *);
  * or Ctrl+Shift+Z redoes. Reset history when changing state layouts. */
 void undo_push(App *, void *block, usize size);
 void undo_commit(App *);
+/* Apply one toolkit undo (redo=0) or redo (redo=1) step. Returns 1 when a
+ * step was applied, 0 when no history exists in that direction. */
+b32 undo_perform(App *, b32 redo);
 /* Host: bind before fastc_begin. Save history separately from state; NULL
  * queries size, short buffers return 0. Load returns nonzero on success;
  * (NULL, 0) clears history. */

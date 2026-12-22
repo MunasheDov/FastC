@@ -66,8 +66,8 @@ static const struct {
     { "Pin or unpin current folder", TM_CFG_PIN },
     { "Open folder...", TM_CFG_OPEN_FOLDER },
     { "Rescan current folder", TM_CFG_RESCAN },
-    { "Undo file operation", TM_CFG_UNDO },
-    { "Redo file operation", TM_CFG_REDO },
+    { "Undo", TM_CFG_UNDO },
+    { "Redo", TM_CFG_REDO },
     { "Empty trash...", TM_CFG_EMPTY_TRASH },
     { "Rename selected...", TM_CFG_RENAME },
     { "Move selected...", TM_CFG_MOVE },
@@ -210,6 +210,8 @@ static u32 g_git_last_node[TM_INDEX_MAX_NODES];
 static u32 g_git_max_diff;
 static u32 g_git_max_commits;
 static TmGitSummary g_git_sum_app;
+static TmBrowseView g_browse_view;
+static i32 g_browse_have;
 static i32 g_label_valid;
 static i32 g_label_lens = -1;
 static i32 g_label_metric = -1;
@@ -1533,9 +1535,65 @@ static void tm_text_click_open(AppState *st, const TreemapServices *svc, const c
     }
 }
 
-static void tm_execute_cmd(AppState *st, const TreemapServices *svc, i32 id, u64 now) {
+static void tm_ui_open_folder_modal(App *app, AppState *st);
+
+static void tm_after_state_undo(AppState *st) {
+    st->lens_preview = st->lens;
+    st->metric_preview = st->metric;
+    st->theme_preview = st->theme_idx;
+    st->git_diff_style_preview = st->git_diff_style;
+    st->preview_req_valid = 0;
+    st->last_undo_kind = 1;
+    g_layout_valid = 0;
+    g_color_serial++;
+    if (g_color_serial == 0) g_color_serial = 1;
+    tm_mark_persist(st);
+}
+
+static void tm_submit_journal(AppState *st, const TreemapServices *svc, i32 kind) {
+    if (!svc || !svc->ops) return;
+    u64 oid = kind == TM_FILEOP_REDO ? svc->ops->redo() : svc->ops->undo();
+    if (!oid) return;
+    st->op_id = oid;
+    st->op_seen_state = TM_FILEOP_STATE_RUNNING;
+    st->op_seen_kind = (u32)kind;
+    st->op_reported = 0;
+    st->op_pid = 0;
+    st->last_undo_kind = 2;
+}
+
+/* One undo/redo step: prefer whichever kind of action happened most recently.
+ * Text focus always routes to the toolkit stack so edits can be undone. */
+static void tm_undo_redo(App *app, AppState *st, const TreemapServices *svc, i32 redo, u64 now) {
+    i32 prefer_state = ui_has_text_focus(app) || st->last_undo_kind != 2;
+    i32 file_ok = svc && svc->ops && (redo ? svc->ops->can_redo() > 0 : svc->ops->can_undo() > 0);
+    if (prefer_state) {
+        if (undo_perform(app, redo ? 1 : 0)) {
+            tm_after_state_undo(st);
+            return;
+        }
+        if (file_ok) {
+            tm_submit_journal(st, svc, redo ? TM_FILEOP_REDO : TM_FILEOP_UNDO);
+            return;
+        }
+    } else {
+        if (file_ok) {
+            tm_submit_journal(st, svc, redo ? TM_FILEOP_REDO : TM_FILEOP_UNDO);
+            return;
+        }
+        if (undo_perform(app, redo ? 1 : 0)) {
+            tm_after_state_undo(st);
+            return;
+        }
+    }
+    tm_set_toast(st, now, redo ? "Nothing to redo" : "Nothing to undo");
+}
+
+static void tm_execute_cmd(App *app, AppState *st, const TreemapServices *svc, i32 id, u64 now) {
     if (id == TM_CFG_TOGGLE_PREVIEW) {
+        undo_push(app, &st->preview_enabled, sizeof(st->preview_enabled));
         st->preview_enabled = !st->preview_enabled;
+        undo_commit(app);
         tm_mark_persist(st);
         return;
     }
@@ -1544,10 +1602,7 @@ static void tm_execute_cmd(AppState *st, const TreemapServices *svc, i32 id, u64
         return;
     }
     if (id == TM_CFG_OPEN_FOLDER) {
-        st->modal = TM_MODAL_ROOT;
-        cstr_fmt(st->modal_path, sizeof(st->modal_path), "%s", st->root);
-        st->modal_input[0] = '\0';
-        st->modal_focus_req = 1;
+        tm_ui_open_folder_modal(app, st);
         st->palette_open = 0;
         return;
     }
@@ -1579,8 +1634,10 @@ static void tm_execute_cmd(AppState *st, const TreemapServices *svc, i32 id, u64
         return;
     }
     if (id == TM_CFG_METRIC_BYTES || id == TM_CFG_METRIC_FILES) {
+        undo_push(app, &st->metric, sizeof(st->metric));
         st->metric = id == TM_CFG_METRIC_BYTES ? TM_METRIC_BYTES : TM_METRIC_FILES;
         st->metric_preview = st->metric;
+        undo_commit(app);
         tm_mark_persist(st);
         return;
     }
@@ -1590,25 +1647,11 @@ static void tm_execute_cmd(AppState *st, const TreemapServices *svc, i32 id, u64
         return;
     }
     if (id == TM_CFG_UNDO) {
-        if (svc && svc->ops) {
-            u64 oid = svc->ops->undo();
-            if (oid) {
-                st->op_id = oid;
-                st->op_reported = 0;
-                st->op_seen_kind = TM_FILEOP_UNDO;
-            }
-        }
+        tm_undo_redo(app, st, svc, 0, now);
         return;
     }
     if (id == TM_CFG_REDO) {
-        if (svc && svc->ops) {
-            u64 oid = svc->ops->redo();
-            if (oid) {
-                st->op_id = oid;
-                st->op_reported = 0;
-                st->op_seen_kind = TM_FILEOP_REDO;
-            }
-        }
+        tm_undo_redo(app, st, svc, 1, now);
         return;
     }
     if (id == TM_CFG_EMPTY_TRASH) {
@@ -1617,20 +1660,27 @@ static void tm_execute_cmd(AppState *st, const TreemapServices *svc, i32 id, u64
         return;
     }
     if (id == TM_CFG_HIDE_WRAPPERS) {
+        undo_push(app, &st->hide_wrappers, sizeof(st->hide_wrappers));
         st->hide_wrappers = st->hide_wrappers ? 0 : 1;
+        undo_commit(app);
         g_layout_valid = 0;
         tm_mark_persist(st);
         return;
     }
     if (id == TM_CFG_HIDE_BINARIES) {
+        undo_push(app, &st->hide_binaries, sizeof(st->hide_binaries));
         st->hide_binaries = st->hide_binaries ? 0 : 1;
+        undo_commit(app);
         g_layout_valid = 0;
         tm_mark_persist(st);
         return;
     }
     if (id == TM_CFG_UNHIDE_ALL) {
         if (st->hidden_count > 0) {
+            undo_push(app, &st->hidden_count, sizeof(st->hidden_count));
+            undo_push(app, st->hidden_paths, sizeof(st->hidden_paths));
             st->hidden_count = 0;
+            undo_commit(app);
             g_layout_valid = 0;
             st->preview_req_valid = 0;
             tm_mark_persist(st);
@@ -1638,13 +1688,17 @@ static void tm_execute_cmd(AppState *st, const TreemapServices *svc, i32 id, u64
         return;
     }
     if (id == TM_CFG_ANIM) {
+        undo_push(app, &st->anim_speed, sizeof(st->anim_speed));
         st->anim_speed = st->anim_speed > 0.05f ? 0.0f : 1.0f;
+        undo_commit(app);
         tm_mark_persist(st);
         return;
     }
     if (id >= TM_CFG_LENS_BASE && id < TM_CFG_LENS_BASE + TREEMAP_LENS_COUNT) {
+        undo_push(app, &st->lens, sizeof(st->lens));
         st->lens = id - TM_CFG_LENS_BASE;
         st->lens_preview = st->lens;
+        undo_commit(app);
         st->preview_req_valid = 0;
         tm_mark_persist(st);
         return;
@@ -2244,6 +2298,7 @@ void setup(App *app, AppState *st) {
     app->window.title = "Treemap";
     app->window.size = (Vec2){ 1320.0f, 840.0f };
     app->window.event_driven = 1;
+    app->custom_undo = 1;
     const TreemapServices *svc = app->host ? app->host->treemap : NULL;
     app->text.size = 14.0f;
     if (!st->initialized) {

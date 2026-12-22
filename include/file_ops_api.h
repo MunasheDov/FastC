@@ -65,6 +65,8 @@ typedef struct {
     i32 (*can_undo)(void);
     i32 (*can_redo)(void);
     i32 (*available)(void); /* 1 when the trash/undo journal is usable */
+    /* Bumped after every completed mutation or undo/redo, for UI sync. */
+    u64 (*revision)(void);
 } FileOpsAPI;
 
 #endif
