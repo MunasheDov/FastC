@@ -836,6 +836,8 @@ static void ctl_cmd_status(StrBuf *sb) {
         sb_u64(sb, (u64)(ui.fav_count >= 0 ? ui.fav_count : 0));
         j_key(sb, "recent_count");
         sb_u64(sb, (u64)(ui.recent_count >= 0 ? ui.recent_count : 0));
+        j_key(sb, "ui_git_repo");
+        j_bool(sb, ui.ui_git_repo != 0);
         j_key(sb, "theme");
         sb_u64(sb, (u64)(ui.theme >= 0 ? ui.theme : 0));
         j_key(sb, "theme_preview");

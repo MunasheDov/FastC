@@ -118,6 +118,9 @@ typedef struct {
     i32 (*git_summary)(TmGitSummary *out);
     u64 (*git_revision)(void);
     void (*git_refresh)(void);
+    /* Sets the app-root-relative folder whose repository/status is active
+     * (empty for the root). Git paths are mapped back to root-relative keys. */
+    void (*set_git_scope)(const char *rel_scope);
     /* Request syntax tokenization for the current text preview (C first). */
     void (*request_syntax)(u32 first_line, u32 line_count);
 } PreviewAPI;

@@ -574,6 +574,9 @@ static void tm_ui_sync(App *app, AppState *st, const TreemapServices *svc, u64 n
             }
         }
     }
+    if (svc->preview && svc->preview->set_git_scope) {
+        svc->preview->set_git_scope(st->zoom_path);
+    }
     if (svc->preview && svc->preview->repo_state) {
         char branch[64];
         branch[0] = '\0';
@@ -3145,6 +3148,7 @@ static void tm_ui_frame(App *app, AppState *st) {
         ui.pinned = tm_is_favorite(st, st->root) ? 1 : 0;
         ui.fav_count = st->fav_count;
         ui.recent_count = st->recent_count;
+        ui.ui_git_repo = st->git_repo ? 1 : 0;
         ui.theme = st->theme_idx;
         ui.theme_preview = st->theme_preview;
         ui.hidden_count = st->hidden_count;

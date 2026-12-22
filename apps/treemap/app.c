@@ -1082,6 +1082,17 @@ static void tm_persist_save(AppState *st, const TreemapServices *svc) {
     if (svc->store->save("settings.bin", &p, sizeof(p))) st->persist_dirty = 0;
 }
 
+static void tm_sync_last_dir(AppState *st) {
+    if (!st || !st->root[0]) return;
+    char cur[TM_APP_PATH_MAX];
+    if (st->zoom_path[0]) cstr_fmt(cur, sizeof(cur), "%s/%s", st->root, st->zoom_path);
+    else cstr_fmt(cur, sizeof(cur), "%s", st->root);
+    if (cur[0] && !cstr_eq(st->last_root, cur)) {
+        cstr_fmt(st->last_root, sizeof(st->last_root), "%s", cur);
+        tm_mark_persist(st);
+    }
+}
+
 /* ---- Navigation ---- */
 static void tm_nav_enter(AppState *st, const char *rel) {
     char target[TM_APP_PATH_MAX];
@@ -1108,6 +1119,7 @@ static void tm_nav_enter(AppState *st, const char *rel) {
     st->preview_req_valid = 0;
     st->preview_scroll = 0;
     st->menu_kind = TM_MENU_NONE;
+    tm_sync_last_dir(st);
 }
 
 static i32 tm_nav_back(AppState *st) {
@@ -1125,6 +1137,7 @@ static i32 tm_nav_back(AppState *st) {
         st->preview_req_valid = 0;
         st->preview_scroll = 0;
         st->menu_kind = TM_MENU_NONE;
+        tm_sync_last_dir(st);
         return 1;
     }
     if (st->zoom_path[0]) {
@@ -1133,6 +1146,7 @@ static i32 tm_nav_back(AppState *st) {
         st->hover_valid = 0;
         st->preview_req_valid = 0;
         st->preview_scroll = 0;
+        tm_sync_last_dir(st);
         return 1;
     }
     return 0;
@@ -1147,6 +1161,7 @@ static i32 tm_nav_forward(AppState *st) {
         st->hover_valid = 0;
         st->preview_req_valid = 0;
         st->preview_scroll = 0;
+        tm_sync_last_dir(st);
         return 1;
     }
     return 0;

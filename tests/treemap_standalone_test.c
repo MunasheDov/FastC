@@ -94,6 +94,29 @@ int main(void) {
     cstr_fmt(path, sizeof(path), "%s/root.txt", git_root);
     CHECK(os_file_write_all(path, "a\nb\nc\n", 6));
 
+    char git_parent[OS_PATH_MAX];
+    if (!os_temp_dir_create("tm-standalone-nested", git_parent, sizeof(git_parent))) return 1;
+    char nested_repo[OS_PATH_MAX];
+    cstr_fmt(nested_repo, sizeof(nested_repo), "%s/repo", git_parent);
+    CHECK(os_dir_ensure(nested_repo) != 0);
+    cstr_fmt(path, sizeof(path), "%s/note.txt", nested_repo);
+    CHECK(os_file_write_all(path, "one\n", 4));
+    {
+        char gtmp[256];
+        const char *g_init[] = { "git", "-C", nested_repo, "init", "-q", NULL };
+        const char *g_email[] = { "git", "-C", nested_repo, "config", "user.email", "tm@example.invalid", NULL };
+        const char *g_name[] = { "git", "-C", nested_repo, "config", "user.name", "Treemap Test", NULL };
+        const char *g_add[] = { "git", "-C", nested_repo, "add", ".", NULL };
+        const char *g_commit[] = { "git", "-C", nested_repo, "commit", "-q", "-m", "init", NULL };
+        CHECK(run_cmd(g_init, NULL, gtmp, sizeof(gtmp)) == 0);
+        CHECK(run_cmd(g_email, NULL, gtmp, sizeof(gtmp)) == 0);
+        CHECK(run_cmd(g_name, NULL, gtmp, sizeof(gtmp)) == 0);
+        CHECK(run_cmd(g_add, NULL, gtmp, sizeof(gtmp)) == 0);
+        CHECK(run_cmd(g_commit, NULL, gtmp, sizeof(gtmp)) == 0);
+    }
+    cstr_fmt(path, sizeof(path), "%s/note.txt", nested_repo);
+    CHECK(os_file_write_all(path, "one\ntwo\n", 8));
+
     char sub[OS_PATH_MAX];
     cstr_fmt(sub, sizeof(sub), "%s/sub", root);
     CHECK(os_dir_ensure(sub) != 0);
@@ -501,6 +524,18 @@ int main(void) {
     CHECK(run_cmd(c_root_back, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(400);
 
+    /* Zooming into a nested repository detects that repository for Git lenses. */
+    const char *c_root_nested[] = { FASTC_TREEMAP_BIN, "ctl", "root", git_parent, NULL };
+    const char *c_zoom_repo[] = { FASTC_TREEMAP_BIN, "ctl", "zoom", "repo", NULL };
+    CHECK(run_cmd(c_root_nested, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(400);
+    CHECK(run_cmd(c_zoom_repo, env_ctl, out, sizeof(out)) == 0);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"ui_git_repo\":true", 2500) != 0);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"git_modified\":1") != NULL);
+    CHECK(run_cmd(c_root_back, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(400);
+
     /* Toolbar Open: built-in folder browser descends with Tab, typed paths resolve from root. */
     const char *c_open_click[] = { FASTC_TREEMAP_BIN, "ctl", "click", "1191", "22", NULL };
     const char *c_ctrl_a[] = { FASTC_TREEMAP_BIN, "ctl", "key", "ctrl+a", NULL };
@@ -587,6 +622,29 @@ int main(void) {
     CHECK(run_cmd(c_status, env_ctl2, out, sizeof(out)) == 0);
     CHECK(cstr_find(out, "\"root\":\"") != NULL);
     CHECK(cstr_find(out, "tm-standalone-root") != NULL);
+    os_sleep_ms(400);
+    const char *fresh_zoom[] = { FASTC_TREEMAP_BIN, "ctl", "zoom", "dirA", NULL };
+    CHECK(run_cmd(fresh_zoom, env_ctl2, out, sizeof(out)) == 0);
+    os_sleep_ms(350);
+    CHECK(run_cmd(c_status, env_ctl2, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"zoom\":\"dirA\"") != NULL);
+    CHECK(run_cmd(c_quit, env_ctl2, out, sizeof(out)) == 0);
+    child_status = 0;
+    if (!os_child_wait(pid, &child_status)) {
+        os_child_terminate(pid, 1);
+        os_child_wait(pid, &child_status);
+    }
+    os_child_terminate(pid, 1);
+
+    /* Relaunch remembers the zoomed current directory as the launch root. */
+    os_file_remove(sock2);
+    pid = os_child_spawn(fresh_argv, env_ctl2, NULL, NULL, spawn_err, sizeof(spawn_err));
+    CHECK(pid > 0);
+    CHECK(wait_for_file(sock2, 4000) != 0);
+    CHECK(run_cmd(c_status, env_ctl2, out, sizeof(out)) == 0);
+    char zoom_root[OS_PATH_MAX];
+    cstr_fmt(zoom_root, sizeof(zoom_root), "%s/dirA", root);
+    CHECK(cstr_find(out, zoom_root) != NULL);
     CHECK(run_cmd(c_quit, env_ctl2, out, sizeof(out)) == 0);
     child_status = 0;
     if (!os_child_wait(pid, &child_status)) {
@@ -597,6 +655,7 @@ int main(void) {
 
     os_dir_remove_tree(fresh_state);
     os_dir_remove_tree(app_state);
+    os_dir_remove_tree(git_parent);
     os_dir_remove_tree(git_root);
     os_dir_remove_tree(lines_root);
     os_dir_remove_tree(root);

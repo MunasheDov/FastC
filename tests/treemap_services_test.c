@@ -348,6 +348,32 @@ int main(void) {
     CHECK(pv->git_summary(&gsum) == 1);
     CHECK(gsum.modified == 1);
     CHECK(gsum.max_diff == 1);
+
+    /* Scope probing: root stays the parent, Git paths map back to root-relative keys. */
+    pv->set_root(git_root);
+    for (i32 spin = 0; spin < 400 && preview_repo_busy(); ++spin) os_sleep_ms(5);
+    CHECK(pv->set_git_scope != NULL);
+    pv->set_git_scope("src");
+    for (i32 spin = 0; spin < 400 && preview_repo_busy(); ++spin) os_sleep_ms(5);
+    CHECK(!preview_repo_busy());
+    CHECK(pv->repo_state(gbranch, sizeof(gbranch)) == 1);
+    MemoryZeroStruct(&gsum);
+    CHECK(pv->git_summary(&gsum) == 1);
+    CHECK(gsum.modified == 1);
+    CHECK(gsum.max_diff == 1);
+    TmGitFileInfo gfi;
+    MemoryZeroStruct(&gfi);
+    CHECK(pv->git_file("src/a.txt", &gfi) == 1);
+    CHECK(gfi.status == TM_GIT_MODIFIED);
+    MemoryZeroStruct(&gfi);
+    CHECK(pv->git_file("root.txt", &gfi) == 1);
+    CHECK(gfi.status == TM_GIT_NONE);
+    pv->set_git_scope("");
+    for (i32 spin = 0; spin < 400 && preview_repo_busy(); ++spin) os_sleep_ms(5);
+    CHECK(!preview_repo_busy());
+    MemoryZeroStruct(&gsum);
+    CHECK(pv->git_summary(&gsum) == 1);
+    CHECK(gsum.modified == 2);
     os_dir_remove_tree(git_root);
 
     preview_shutdown();
