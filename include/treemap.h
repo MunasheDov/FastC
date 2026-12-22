@@ -373,12 +373,6 @@ static inline i32 treemap_layout_tree(const TreemapNode *nodes, i32 node_count, 
             f32 th = scratch->rects[i].h * frame.h;
             if (tw < 1.0f || th < 1.0f) continue;
 
-            f32 dir_hdr = 0.0f;
-            if (cn->is_dir && frame.depth + 1 < max_depth &&
-                th >= header_h + min_size + inset * 2.0f &&
-                tw >= min_size + inset * 2.0f) {
-                dir_hdr = header_h;
-            }
             out[out_count++] = (TreemapTile){
                 .id = cn->id,
                 .node_index = ci,
@@ -386,18 +380,24 @@ static inline i32 treemap_layout_tree(const TreemapNode *nodes, i32 node_count, 
                 .is_dir = cn->is_dir,
                 .weight = agg[ci],
                 .x = tx, .y = ty, .w = tw, .h = th,
-                .header_h = dir_hdr,
+                .header_h = 0.0f,
             };
         }
 
-        for (i32 i = out_count - 1; i >= push_start; --i) {
+        /* A directory is compact unless it actually emitted children. Reuse
+         * the finished BFS buffer to remember each queued directory's tile. */
+        if (frame.depth > 0 && out_count > push_start) {
+            out[visit[frame.node_index]].header_h = header_h;
+        }
+        for (i32 i = out_count - 1; i >= push_start && sp < work_cap; --i) {
             const TreemapTile *t = &out[i];
             if (!t->is_dir || t->depth >= max_depth) continue;
             f32 ix = t->x + inset;
-            f32 iy = t->y + t->header_h + inset;
+            f32 iy = t->y + header_h + inset;
             f32 iw = t->w - inset * 2.0f;
-            f32 ih = t->h - t->header_h - inset * 2.0f;
-            if (iw >= min_size && ih >= min_size && sp < work_cap) {
+            f32 ih = t->h - header_h - inset * 2.0f;
+            if (iw >= min_size && ih >= min_size) {
+                visit[t->node_index] = i;
                 work[sp++] = (TreemapWorkFrame){ t->node_index, t->depth, ix, iy, iw, ih };
             }
         }

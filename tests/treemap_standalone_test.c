@@ -434,6 +434,17 @@ int main(void) {
     const char *c_slash[] = { FASTC_TREEMAP_BIN, "ctl", "key", "/", NULL };
     const char *c_type_match[] = { FASTC_TREEMAP_BIN, "ctl", "type", "match", NULL };
     const char *c_enter[] = { FASTC_TREEMAP_BIN, "ctl", "key", "enter", NULL };
+    /* dA matches both dirA and big.dat; the folder wins on Enter. */
+    const char *c_find[] = { FASTC_TREEMAP_BIN, "ctl", "key", "ctrl+f", NULL };
+    const char *c_fuzzy[] = { FASTC_TREEMAP_BIN, "ctl", "type", "dA", NULL };
+    CHECK(run_cmd(c_find, env_ctl, out, sizeof(out)) == 0);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"find_open\":true", 1500));
+    CHECK(run_cmd(c_fuzzy, env_ctl, out, sizeof(out)) == 0);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"find_count\":2", 1500));
+    CHECK(run_cmd(c_enter, env_ctl, out, sizeof(out)) == 0);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"zoom\":\"dirA\"", 1500));
+    CHECK(run_cmd(c_back, env_ctl, out, sizeof(out)) == 0);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"zoom\":\"\"", 1500));
     CHECK(run_cmd(c_slash, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(250);
     CHECK(run_cmd(c_type_match, env_ctl, out, sizeof(out)) == 0);

@@ -788,9 +788,9 @@ static u64 tm_weight_u64(f64 weight, u64 fallback) {
 static void tm_metric_text(const FileIndexNode *n, u32 node, const TmLensNode *ln, f64 weight, i32 metric,
                            char *out, u32 cap) {
     if (metric == TM_METRIC_LINES && g_area_metric == TM_METRIC_BYTES &&
-        (g_binary[node] || (n->flags & TM_NODE_DIR) || !ln)) metric = TM_METRIC_BYTES;
+        (g_binary[node] || (n->flags & (TM_NODE_DIR | TM_NODE_GROUP)) || !ln)) metric = TM_METRIC_BYTES;
     if (metric == TM_METRIC_FILES) {
-        u32 cnt = (n->flags & TM_NODE_DIR) ? (u32)(weight + 0.5) : 1u;
+        u32 cnt = (u32)(weight + 0.5);
         cstr_fmt(out, cap, "%u %s", cnt, cnt == 1 ? "file" : "files");
     } else if (metric == TM_METRIC_LINES) {
         u32 cnt = (u32)Min(g_visible_code[node], 0xffffffffu);
@@ -1087,9 +1087,12 @@ static void tm_relabel_tiles(App *app, const AppState *st, const TreemapServices
         f32 w = t->w > 2.0f ? t->w - 1.0f : t->w;
         f32 h = t->h > 2.0f ? t->h - 1.0f : t->h;
         if (is_dir) {
+            b32 compact = t->header_h == 0.0f;
+            if (w < 24.0f || (compact ? h : t->header_h) < 16.0f) continue;
             char full[256];
             StrBuf fb = sb_from_buf(full, sizeof(full));
             sb_cstr(&fb, name);
+            if (compact) sb_cstr(&fb, "/");
             if (w >= 120.0f) {
                 if (lens == TREEMAP_LENS_GIT_DIFF && st->git_repo && g_git_dirty_count[node] > 0) {
                     sb_cstr(&fb, "  \xc2\xb7  ");
@@ -1109,10 +1112,8 @@ static void tm_relabel_tiles(App *app, const AppState *st, const TreemapServices
                     sb_cstr(&fb, mtxt);
                 }
             }
-            if (t->header_h >= 14.0f && w >= 24.0f) {
-                ui_fit_ellipsis(app, FONT_BOLD, full, w - 10.0f, -1.0f, ell_bold, 4,
-                                g_labels[i], (i32)sizeof(g_labels[i]));
-            }
+            ui_fit_ellipsis(app, FONT_BOLD, full, w - 10.0f, -1.0f, ell_bold, 1,
+                            g_labels[i], (i32)sizeof(g_labels[i]));
         } else {
             if (w >= 24.0f && h >= 22.0f) {
                 ui_fit_ellipsis(app, FONT_REGULAR, name, w - 10.0f, -1.0f, ell_reg, 4,
@@ -1663,7 +1664,8 @@ static void tm_rebuild_layout(App *app, AppState *st, const TreemapServices *svc
         dst->parent = src->parent == 0xffffffffu ? -1 : (i32)src->parent;
         dst->first_child = src->first_child == 0xffffffffu ? -1 : (i32)src->first_child;
         dst->next_sibling = src->next_sibling == 0xffffffffu ? -1 : (i32)src->next_sibling;
-        dst->is_dir = (src->flags & TM_NODE_DIR) != 0;
+        /* A folded directory contributes a leaf weight but keeps its folder UI. */
+        dst->is_dir = (src->flags & TM_NODE_DIR) && (!(src->flags & TM_NODE_SUMMARY) || i == zoom_node);
         dst->self_weight = 0.0;
         g_binary[i] = 0;
         g_visible_code[i] = 0;
@@ -1711,6 +1713,10 @@ static void tm_rebuild_layout(App *app, AppState *st, const TreemapServices *svc
                 }
                 continue;
             }
+            if (src->flags & (TM_NODE_SUMMARY | TM_NODE_GROUP)) {
+                if (metric == TM_METRIC_LINES) g_area_metric = TM_METRIC_BYTES;
+                continue;
+            }
             char name[256];
             tm_node_name(snap, i, name, sizeof(name));
             g_binary[i] = (ready && g_lens_nodes[i].binary) || tm_is_binary_name(name);
@@ -1732,7 +1738,7 @@ static void tm_rebuild_layout(App *app, AppState *st, const TreemapServices *svc
             if (g_hidden_mask[i]) continue;
             g_visible_code[dst->parent] += g_visible_code[i];
             if (dst->is_dir) continue;
-            dst->self_weight = g_area_metric == TM_METRIC_FILES ? 1.0 :
+            dst->self_weight = g_area_metric == TM_METRIC_FILES ? (f64)snap->nodes[i].file_count :
                                g_area_metric == TM_METRIC_LINES ? (f64)g_visible_code[i] :
                                (f64)snap->nodes[i].bytes;
         }
@@ -1742,8 +1748,8 @@ static void tm_rebuild_layout(App *app, AppState *st, const TreemapServices *svc
         MemoryZeroStruct(&cfg);
         cfg.header_h = 21.0f;
         cfg.inset = 3.0f;
-        cfg.min_size = 8.0f;
-        cfg.max_depth = 8;
+        cfg.min_size = 24.0f; /* Leave room for a child label below the header. */
+        cfg.max_depth = TREEMAP_MAX_DEPTH;
         cfg.flat_files = st->hide_wrappers != 0;
         cfg.hidden = g_hidden_mask;
         i32 got = treemap_layout_tree(g_nodes, (i32)count, (i32)zoom_node,

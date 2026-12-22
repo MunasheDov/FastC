@@ -126,6 +126,8 @@ static void tm_ui_request_preview(AppState *st, const TreemapServices *svc, cons
 static char g_tm_find_last[TM_APP_QUERY_MAX];
 static u64 g_tm_find_last_gen;
 static i32 g_tm_find_count;
+static i32 g_tm_find_dirs;
+static u8 g_tm_find_hit[TM_INDEX_MAX_NODES];
 static char g_tm_find_single[TM_APP_PATH_MAX];
 
 static void tm_ui_find_refresh(AppState *st, const TreemapServices *svc, const FileIndexSnapshot *snap) {
@@ -134,15 +136,21 @@ static void tm_ui_find_refresh(AppState *st, const TreemapServices *svc, const F
     cstr_fmt(g_tm_find_last, sizeof(g_tm_find_last), "%s", st->find_query);
     g_tm_find_last_gen = gen;
     g_tm_find_count = 0;
+    g_tm_find_dirs = 0;
     g_tm_find_single[0] = '\0';
     if (!snap || !st->find_query[0]) return;
-    for (u32 n = 1; n < snap->node_count; ++n) {
-        char name[256];
-        tm_node_name(snap, n, name, sizeof(name));
-        if (!tm_ci_contains(name, st->find_query)) continue;
+    i32 len = (i32)cstr_len(st->find_query);
+    for (u32 n = 1; n < snap->node_count && n < TM_INDEX_MAX_NODES; ++n) {
+        const FileIndexNode *node = &snap->nodes[n];
+        g_tm_find_hit[n] = !(node->flags & TM_NODE_GROUP) &&
+            fastc_fuzzy_score(st->find_query, len, snap->names + node->name_off, node->name_len) >= 0;
+        if (!g_tm_find_hit[n]) continue;
         g_tm_find_count++;
-        if (g_tm_find_count == 1) tm_node_path(svc, snap, n, g_tm_find_single, sizeof(g_tm_find_single));
-        if (g_tm_find_count >= 10000) break;
+        i32 dir = (node->flags & TM_NODE_DIR) != 0;
+        if (dir) g_tm_find_dirs++;
+        if (g_tm_find_count == 1 || (dir && g_tm_find_dirs == 1)) {
+            tm_node_path(svc, snap, n, g_tm_find_single, sizeof(g_tm_find_single));
+        }
     }
 }
 
@@ -162,9 +170,10 @@ static void tm_ui_palette_files(AppState *st, const TreemapServices *svc, const 
     i32 qlen = (i32)cstr_len(st->palette_query);
     i32 found = 0;
     for (u32 n = 1; n < snap->node_count; ++n) {
-        char name[256];
-        tm_node_name(snap, n, name, sizeof(name));
-        i32 nlen = (i32)cstr_len(name);
+        const FileIndexNode *node = &snap->nodes[n];
+        if (node->flags & TM_NODE_GROUP) continue;
+        const char *name = snap->names + node->name_off;
+        i32 nlen = node->name_len;
         if (nlen <= 0) continue;
         i32 score = fastc_fuzzy_score(st->palette_query, qlen, name, nlen);
         if (score < 0) continue;
@@ -194,6 +203,7 @@ static void tm_ui_palette_files(AppState *st, const TreemapServices *svc, const 
 }
 
 static void tm_ui_open_find(App *app, AppState *st) {
+    st->find_query[0] = 0;
     st->find_open = 1;
     st->find_focus_req = 1;
     ui_focus(app, NULL);
@@ -402,7 +412,7 @@ static void tm_ui_handle_pointer(App *app, AppState *st, const TreemapServices *
             st->hover_valid = 0;
             st->hover_path[0] = '\0';
         }
-        if (hover_tile >= 0 && !over_popup) {
+        if (hover_tile >= 0 && hpath[0] && !over_popup) {
             TreemapTile *ht = &g_tiles[hover_tile];
             i32 is_dir = (snap->nodes[(u32)ht->node_index].flags & TM_NODE_DIR) != 0;
             if (!ui_has_text_focus(app) && key_went_down(in, 'h') && hpath[0]) {
@@ -423,7 +433,7 @@ static void tm_ui_handle_pointer(App *app, AppState *st, const TreemapServices *
                 st->preview_req_valid = 0;
                 if (is_dir) {
                     i32 header_hit = my < ht->y + ht->header_h;
-                    if (header_hit || dbl) tm_nav_enter(st, hpath);
+                    if (ht->header_h == 0.0f || header_hit || dbl) tm_nav_enter(st, hpath);
                 } else {
                     tm_text_click_open(st, svc, hpath);
                 }
@@ -456,7 +466,8 @@ static void tm_ui_handle_pointer(App *app, AppState *st, const TreemapServices *
         }
         if (!over_popup && tm_rect_contains(pb, mx, my) &&
             mouse_button_went_down(in, MOUSE_BUTTON_LEFT)) {
-            const char *target = st->preview_req_valid ? st->preview_req_path : st->selected_path;
+            const char *target = st->preview_req_valid ? st->preview_req_path :
+                                 st->selected_valid ? st->selected_path : NULL;
             if (target && target[0]) {
                 cstr_fmt(st->viewer_path, sizeof(st->viewer_path), "%s", target);
                 st->viewer_open = 1;
@@ -530,6 +541,9 @@ static void tm_ui_sync(App *app, AppState *st, const TreemapServices *svc, u64 n
         st->nav[0][0] = '\0';
         st->viewer_open = 0;
         st->viewer_path[0] = '\0';
+        st->selected_valid = 0;
+        st->hover_valid = 0;
+        st->preview_req_valid = 0;
         st->index_gen = 0;
         g_layout_valid = 0;
     }
@@ -548,6 +562,26 @@ static void tm_ui_sync(App *app, AppState *st, const TreemapServices *svc, u64 n
         if (snap->generation != st->index_gen) {
             st->index_gen = snap->generation;
             st->palette_dirty = 1;
+            st->preview_req_valid = 0;
+            /* Missing paths are conclusive only in a full, untruncated scan. */
+            if ((snap->flags & TM_INDEX_FLAG_COMPLETE) &&
+                !(snap->flags & (TM_INDEX_FLAG_SCANNING | TM_INDEX_FLAG_TRUNCATED | TM_INDEX_FLAG_SUMMARIZED)) &&
+                svc->files->lookup) {
+                u32 node = 0;
+                if (st->selected_valid && !tm_lookup_node(svc, snap, st->selected_path, &node)) {
+                    st->selected_valid = 0;
+                    st->selected_path[0] = '\0';
+                }
+                if (st->hover_valid && !tm_lookup_node(svc, snap, st->hover_path, &node)) {
+                    st->hover_valid = 0;
+                    st->hover_path[0] = '\0';
+                }
+                if (st->viewer_open && !tm_lookup_node(svc, snap, st->viewer_path, &node)) {
+                    st->viewer_open = 0;
+                    st->viewer_path[0] = '\0';
+                    st->viewer_click_ms = 0;
+                }
+            }
             if (svc->preview && svc->preview->git_refresh) svc->preview->git_refresh();
         }
         st->scanning = (snap->flags & TM_INDEX_FLAG_SCANNING) ||
@@ -580,6 +614,7 @@ static void tm_ui_sync(App *app, AppState *st, const TreemapServices *svc, u64 n
             }
         }
     }
+    if (svc->files && svc->files->focus) svc->files->focus(st->zoom_path);
     if (svc->preview && svc->preview->set_git_scope) {
         svc->preview->set_git_scope(st->zoom_path);
     }
@@ -647,8 +682,13 @@ static void tm_ui_sync(App *app, AppState *st, const TreemapServices *svc, u64 n
         if (st->hover_valid && now_ms >= st->hover_since_ms + 110ULL) want = st->hover_path;
         else if (st->selected_valid) want = st->selected_path;
     }
-    if (want && want[0]) {
-        tm_ui_request_preview(st, svc, want, snap ? snap->generation : 0);
+    if (snap && want && want[0]) {
+        tm_ui_request_preview(st, svc, want, snap->generation);
+    } else if (!snap || !st->preview_enabled || !st->preview_req_valid) {
+        /* Keep a valid hover preview clickable while crossing into the panel. */
+        if (st->preview_req_path[0] && svc->preview && svc->preview->cancel) svc->preview->cancel();
+        st->preview_req_valid = 0;
+        st->preview_req_path[0] = '\0';
     }
     if (snap) svc->files->release(snap);
     (void)in;
@@ -827,10 +867,8 @@ static void tm_canvas_draw(App *app, DrawRect bounds, void *data) {
     st->cv_valid = 1;
     const FileIndexSnapshot *snap = svc->files->acquire();
     if (!snap) return;
-    if (snap->generation != st->index_gen) {
-        st->index_gen = snap->generation;
-        st->palette_dirty = 1;
-    }
+    /* Only sync consumes generation changes; a mid-frame publish needs another pass. */
+    if (snap->generation != st->index_gen) app->window.event_driven = 0;
     st->scanning = (snap->flags & TM_INDEX_FLAG_SCANNING) || !(snap->flags & TM_INDEX_FLAG_COMPLETE) ||
                    svc->files->busy();
     st->truncated = (snap->flags & TM_INDEX_FLAG_TRUNCATED) != 0;
@@ -894,12 +932,7 @@ static void tm_canvas_draw(App *app, DrawRect bounds, void *data) {
         DrawColor border = g_node_border[node];
         i32 is_hover = st->hover_valid && cstr_eq(path, st->hover_path);
         i32 is_sel = st->selected_valid && cstr_eq(path, st->selected_path);
-        i32 is_find = 0;
-        if (find_hl) {
-            char find_name[256];
-            tm_node_name(snap, node, find_name, sizeof(find_name));
-            is_find = tm_ci_contains(find_name, st->find_query);
-        }
+        i32 is_find = find_hl && g_tm_find_last_gen == snap->generation && g_tm_find_hit[node];
         f32 ix = x;
         f32 iy = y;
         f32 iw = w > 2.0f ? w - 1.0f : w;
@@ -926,7 +959,12 @@ static void tm_canvas_draw(App *app, DrawRect bounds, void *data) {
                 border.a = (u8)((f32)border.a * alpha_f);
             }
             app_rect(app, ix, iy, iw, ih, border);
-            if (iw > 2.0f && ih > 2.0f) app_rect(app, ix + 1.0f, iy + 1.0f, iw - 2.0f, ih - 2.0f, body);
+            if (iw > 2.0f && ih > 2.0f) {
+                app_rect(app, ix + 1.0f, iy + 1.0f, iw - 2.0f, ih - 2.0f, t->header_h > 0.0f ? body : hdr);
+            }
+            if (!t->header_h && iw >= 5.0f && ih >= 4.0f) {
+                app_rect(app, ix, iy, Min(24.0f, iw * 0.45f), Min(3.0f, ih * 0.35f), th->text_muted);
+            }
             if (t->header_h >= 12.0f && iw > 2.0f && ih > t->header_h + 1.0f) {
                 app_rect(app, ix + 1.0f, iy + 1.0f, Max(0.0f, iw - 2.0f), t->header_h - 1.0f, hdr);
                 app_rect(app, ix + 1.0f, iy + t->header_h, Max(0.0f, iw - 2.0f), 1.0f, border);
@@ -962,12 +1000,13 @@ static void tm_canvas_draw(App *app, DrawRect bounds, void *data) {
         }
         if (alpha_f <= 0.45f) continue;
         if (is_dir) {
-            if (t->header_h >= 14.0f && iw >= 24.0f && g_labels[i][0]) {
-                DrawRect hclip = draw_rect((i32)ix + 4, (i32)iy + 1, Max(0, (i32)iw - 8),
-                                           Max(0, (i32)t->header_h - 1));
+            f32 label_h = t->header_h > 0.0f ? Min(t->header_h, ih) : ih;
+            if (label_h >= 16.0f && iw >= 24.0f && g_labels[i][0]) {
+                DrawRect hclip = draw_rect((i32)ix + 4, (i32)iy + 1, (i32)iw - 8, (i32)label_h - 2);
                 DrawColor hcol = (is_hover || is_find) ? th->text
                                : find_hl ? th->text_dim : th->text;
-                app_text(app, ix + 5.0f, iy + 3.0f, hclip, hcol, UI_BOLD, "%s", g_labels[i]);
+                f32 ty = iy + Max(1.0f, (label_h - app->text.size) * 0.5f);
+                app_text(app, ix + 5.0f, ty, hclip, hcol, UI_BOLD, "%s", g_labels[i]);
             }
         } else if (ih >= 22.0f && g_labels[i][0]) {
             DrawRect tclip = draw_rect((i32)ix + 4, (i32)iy + 1, Max(0, (i32)iw - 8), Max(0, (i32)ih - 2));
@@ -1013,7 +1052,7 @@ static void tm_preview_draw(App *app, DrawRect bounds, void *data) {
     st->pv_w = bounds.w;
     st->pv_h = bounds.h;
     st->pv_valid = 1;
-    const PreviewSnapshot *pv = svc->preview ? svc->preview->acquire() : NULL;
+    const PreviewSnapshot *pv = st->preview_req_valid && svc->preview ? svc->preview->acquire() : NULL;
     tm_draw_preview_body(app, st, pv, bounds, &st->preview_scroll, 0);
     if (pv && svc->preview) svc->preview->release(pv);
 }
@@ -1027,7 +1066,7 @@ static void tm_viewer_draw(App *app, DrawRect bounds, void *data) {
     st->vw_w = bounds.w;
     st->vw_h = bounds.h;
     st->vw_valid = 1;
-    const PreviewSnapshot *pv = svc->preview ? svc->preview->acquire() : NULL;
+    const PreviewSnapshot *pv = st->preview_req_valid && svc->preview ? svc->preview->acquire() : NULL;
     tm_draw_preview_body(app, st, pv, bounds, &st->viewer_scroll, 1);
     if (pv && svc->preview) svc->preview->release(pv);
 }
@@ -1241,7 +1280,6 @@ static void tm_ui_toolbar(App *app, AppState *st, const TreemapServices *svc,
 static void tm_ui_find_row(App *app, AppState *st, const TreemapServices *svc,
                            const FileIndexSnapshot *snap, i32 blocked) {
     if (!st->find_open) return;
-    tm_ui_find_refresh(st, svc, snap);
     UIWidget *row = ui_row(app, "tm_find_row");
     row->width = ui_fill();
     row->height = ui_px(32.0f);
@@ -1259,15 +1297,17 @@ static void tm_ui_find_row(App *app, AppState *st, const TreemapServices *svc,
     tb->background = ui_theme()->sunken_bg;
     tb->border = ui_theme()->border;
     tb->flags |= UI_MONO;
-    tb->tooltip = "Filter visible tiles; Enter opens one match or refines in the palette";
+    tb->tooltip = "Fuzzy find by name. Enter opens the only matching folder, even if files also match.";
     tm_ui_disable(tb, blocked);
     if (st->find_focus_req) {
         ui_focus(app, tb);
         st->find_focus_req = 0;
     }
+    tm_ui_find_refresh(st, svc, snap);
     char count_buf[48];
     if (!st->find_query[0]) cstr_fmt(count_buf, sizeof(count_buf), "Type to find");
     else if (g_tm_find_count == 0) cstr_fmt(count_buf, sizeof(count_buf), "No matches");
+    else if (g_tm_find_dirs == 1) cstr_fmt(count_buf, sizeof(count_buf), "%d found · Enter folder", g_tm_find_count);
     else cstr_fmt(count_buf, sizeof(count_buf), "%d match%s", g_tm_find_count, g_tm_find_count == 1 ? "" : "es");
     UIWidget *cnt = ui_label(app, "tm_find_count", "%s", count_buf);
     cnt->height = ui_px(30.0f);
@@ -1282,10 +1322,9 @@ static void tm_ui_find_row(App *app, AppState *st, const TreemapServices *svc,
         ui_focus(app, NULL);
     }
     ui_end(app);
-    tm_ui_find_refresh(st, svc, snap);
     if (!blocked && (ui_is_focused(app, tb) || ui_has_text_focus(app)) &&
         key_went_down(&app->input, KEY_ENTER) && st->find_query[0]) {
-        if (g_tm_find_count == 1 && g_tm_find_single[0]) {
+        if ((g_tm_find_dirs == 1 || g_tm_find_count == 1) && g_tm_find_single[0]) {
             tm_text_click_open(st, svc, g_tm_find_single);
             st->find_open = 0;
             ui_focus(app, NULL);
@@ -1342,7 +1381,7 @@ static void tm_ui_readout(App *app, AppState *st, const TreemapServices *svc,
         i32 pct10 = (i32)(g_agg[hnode] * 1000.0 / total + 0.5);
         StrBuf sb = sb_from_buf(info, sizeof(info));
         sb_cstr(&sb, path);
-        if (ln && !g_binary[hnode]) {
+        if (ln && !g_binary[hnode] && !(hn->flags & TM_NODE_SUMMARY)) {
             sb_fmt(&sb, "   \xc2\xb7   %u lines   \xc2\xb7   ", ln->lines);
             sb_u64(&sb, g_visible_code[hnode]);
             sb_cstr(&sb, " code");
@@ -1399,6 +1438,14 @@ static void tm_ui_readout(App *app, AppState *st, const TreemapServices *svc,
             }
             if (st->hidden_count > 0) sb_fmt(&sb, "   \xc2\xb7   %d hidden", st->hidden_count);
         }
+    }
+    if (snap && (snap->flags & (TM_INDEX_FLAG_SUMMARIZED | TM_INDEX_FLAG_TRUNCATED))) {
+        i32 incomplete = snap->flags & TM_INDEX_FLAG_TRUNCATED;
+        UIWidget *coverage = ui_label(app, "tm_coverage", "%s", incomplete ? " Incomplete scan" : " Summarized");
+        coverage->height = ui_fill();
+        coverage->color = th->warn;
+        coverage->tooltip = incomplete ? "Some paths could not be read. Totals may be incomplete."
+            : "Zoom into a folder for more detail. Search, filters and code counts cover indexed detail only.";
     }
     if (metric == TM_METRIC_LINES && g_area_metric == TM_METRIC_BYTES) {
         UIWidget *scale = ui_label(app, "tm_area_scale", " Area: bytes");
@@ -2462,7 +2509,7 @@ static void tm_ui_modal(App *app, AppState *st, const TreemapServices *svc, u64 
         tm_ui_options_modal(app, st, now_ms);
     } else if (st->modal == TM_MODAL_HELP) {
         static const UIKeybindEntry entries[] = {
-            { "Click", "Open file; folder header or double-click folder zooms; mouse Back returns" },
+            { "Click", "Open file; zoom compact folder or folder header; mouse Back returns" },
             { "Alt+Up / Up button", "Go up one folder level (leaves zoom, or opens the parent of the root)" },
             { "Double-click", "Run executable in viewer" },
             { "Ctrl+F / /", "Find files and tiles" },

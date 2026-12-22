@@ -135,6 +135,40 @@ int main(void) {
         assert(approx((f64)tiles[1].w * tiles[1].h, total_px * (25.0 / 75.0), 1.0));
     }
 
+    /* Deep chains expand while a header and usable child area both fit. */
+    {
+        enum { N = 12 };
+        TreemapNode nodes[N];
+        for (i32 i = 0; i < N; ++i) {
+            b32 dir = i + 1 < N;
+            nodes[i] = (TreemapNode){ (u64)i, i - 1, dir ? i + 1 : -1, -1, dir, dir ? 0 : 42 };
+        }
+        f64 agg[N];
+        i32 visit[N], ord[N];
+        TreemapItem items[N];
+        TreemapRect rects[N];
+        TreemapWorkFrame work[N];
+        TreemapTile tiles[N];
+        TreemapTreeScratch sc = {agg, visit, ord, items, rects, work, N};
+        TreemapConfig cfg = {.header_h = 21, .inset = 3, .min_size = 24};
+        i32 count = treemap_layout_tree(nodes, N, 0, 0, 0, 400, 400, cfg, tiles, N, &sc);
+        assert(count == N - 1 && tiles[count - 1].depth == N - 1 && !tiles[count - 1].is_dir);
+        for (i32 i = 0; i < count - 1; ++i) {
+            assert(tiles[i].header_h == cfg.header_h);
+            assert(tiles[i + 1].y == tiles[i].y + cfg.header_h + cfg.inset);
+        }
+        /* No headerless descent when the height misses the threshold by one pixel. */
+        count = treemap_layout_tree(nodes, N, 0, 0, 0, 400, 50, cfg, tiles, N, &sc);
+        assert(count == 1 && tiles[0].is_dir && tiles[0].header_h == 0 && tiles[0].weight == 42);
+        count = treemap_layout_tree(nodes, N, 0, 0, 0, 400, 51, cfg, tiles, N, &sc);
+        assert(count == 2 && tiles[0].header_h == 21 && tiles[1].header_h == 0);
+        count = treemap_layout_tree(nodes, N, 0, 0, 0, 400, 400, cfg, tiles, 1, &sc);
+        assert(count == 1 && tiles[0].header_h == 0);
+        cfg.max_depth = 3;
+        count = treemap_layout_tree(nodes, N, 0, 0, 0, 400, 400, cfg, tiles, N, &sc);
+        assert(count == 3 && tiles[2].is_dir && tiles[2].header_h == 0);
+    }
+
     /* 4. Oklab round-trip accuracy and perceptual interpolation sanity. */
     {
         for (int r = 0; r <= 255; r += 17) {
