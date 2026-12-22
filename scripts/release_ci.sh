@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Per-applet monorepo release orchestrator for FastC (Python-free).
 # Reads apps/<name>/app.conf manifests, builds configured targets, signs and
-# packages artifacts with bin/fc_release, and publishes with gh.
+# packages artifacts with bin/fc_release, and publishes with gh (on PATH or ~/.local/bin/gh).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -21,6 +21,7 @@ TMP_ROOT=""
 PREV_VERSION=""
 BUILT_PLATS=()
 BUILT_PATHS=()
+GH_BIN=""
 
 usage() {
     cat <<'EOF'
@@ -59,6 +60,18 @@ log_cmd() {
 run() {
     log_cmd "$@"
     "$@"
+}
+
+resolve_gh() {
+    if command -v gh >/dev/null 2>&1; then
+        command -v gh
+        return 0
+    fi
+    if [[ -x ${HOME:-}/.local/bin/gh ]]; then
+        printf '%s\n' "${HOME}/.local/bin/gh"
+        return 0
+    fi
+    return 1
 }
 
 sha256_file() {
@@ -378,29 +391,29 @@ publish_github() {
     notes=$(printf '## %s v%s\n\n%s\n\n- **Auto-Update Manifest:** `https://github.com/%s/releases/download/%s/%s-manifest.txt`\n- **Signed:** %s\n%s' \
         "$APP_TITLE" "$ver" "$APP_DESC" "$repo" "$channel_tag" "$app" "$signed_label" "$sha_block")
 
-    if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
-        run gh release upload "$tag" --repo "$repo" --clobber "${version_assets[@]}"
+    if "$GH_BIN" release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+        run "$GH_BIN" release upload "$tag" --repo "$repo" --clobber "${version_assets[@]}"
     else
-        run gh release create "$tag" --repo "$repo" --title "$APP_TITLE v$ver" \
+        run "$GH_BIN" release create "$tag" --repo "$repo" --title "$APP_TITLE v$ver" \
             --notes "$notes" "${version_assets[@]}"
     fi
 
     if [[ ${#channel_assets[@]} -gt 0 ]]; then
-        if gh release view "$channel_tag" --repo "$repo" >/dev/null 2>&1; then
+        if "$GH_BIN" release view "$channel_tag" --repo "$repo" >/dev/null 2>&1; then
             local -a payloads=() manifests=()
             for p in "${channel_assets[@]}"; do
                 case $p in *.txt) manifests+=("$p") ;; *) payloads+=("$p") ;; esac
             done
             if [[ ${#payloads[@]} -gt 0 ]]; then
-                run gh release upload "$channel_tag" --repo "$repo" --clobber "${payloads[@]}"
+                run "$GH_BIN" release upload "$channel_tag" --repo "$repo" --clobber "${payloads[@]}"
             fi
             if [[ ${#manifests[@]} -gt 0 ]]; then
-                run gh release upload "$channel_tag" --repo "$repo" --clobber "${manifests[@]}"
+                run "$GH_BIN" release upload "$channel_tag" --repo "$repo" --clobber "${manifests[@]}"
             fi
-            run gh release edit "$channel_tag" --repo "$repo" \
+            run "$GH_BIN" release edit "$channel_tag" --repo "$repo" \
                 --title "$APP_TITLE (Latest Channel — v$ver)" --notes "$notes" --latest=false
         else
-            run gh release create "$channel_tag" --repo "$repo" \
+            run "$GH_BIN" release create "$channel_tag" --repo "$repo" \
                 --title "$APP_TITLE (Latest Channel — v$ver)" --notes "$notes" \
                 --prerelease --latest=false "${channel_assets[@]}"
         fi
@@ -525,6 +538,10 @@ publish_app() {
             echo "ERR --repo (or GITHUB_REPOSITORY) required when not in --dry-run" >&2
             return 2
         fi
+        GH_BIN=$(resolve_gh) || {
+            echo "ERR GitHub CLI (gh) not found on PATH or at ~/.local/bin/gh" >&2
+            return 1
+        }
         publish_github "$repo_arg" "$staging_app_dir" "$signed"
     fi
     return 0

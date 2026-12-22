@@ -135,7 +135,7 @@ This writes a **flat, GitHub-compatible** folder at `~/.local/state/fastc/releas
 - `musicplayer-win-x64-0.2.0-to-0.2.1.zpatch` (tiny `zstd --patch-from` binary delta)
 - `.archive/` (hidden from HTTP server; kept for future delta generation)
 
-**To mirror the exact same signed release to GitHub Releases as a fallback:**
+**To mirror the exact same signed release to GitHub Releases as a fallback** (requires the GitHub CLI `gh` on your `PATH`, for example at `~/.local/bin/gh`, authenticated with `gh auth login`):
 ```bash
 gh release create v0.2.1 \
   ~/.local/state/fastc/releases/musicplayer/musicplayer-manifest.txt \

@@ -110,4 +110,6 @@ Local build and packaging rehearsal (no publication):
 scripts/release_ci.sh --publish --app musicplayer --repo MunasheDov/FastC --dry-run
 ```
 
+Without `--dry-run`, the script publishes through `gh` (found on `PATH` or at `~/.local/bin/gh`), which must be authenticated with `gh auth login`.
+
 See [docs/AUTO_UPDATER_GUIDE.md](docs/AUTO_UPDATER_GUIDE.md) for self-hosting and key management details, and [agent reference](docs/AGENTS.md) for the headless inspection and verification workflow.
