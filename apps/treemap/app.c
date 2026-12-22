@@ -56,6 +56,8 @@ enum {
     TM_CFG_HIDE_WRAPPERS = 18,
     TM_CFG_HIDE_BINARIES = 19,
     TM_CFG_UNHIDE_ALL = 20,
+    TM_CFG_HIDE_SELECTED = 21,
+    TM_CFG_HIDE_FOLDER = 22,
 };
 
 static const struct {
@@ -81,7 +83,9 @@ static const struct {
     { "Metric: File count", TM_CFG_METRIC_FILES },
     { "Toggle folder wrappers", TM_CFG_HIDE_WRAPPERS },
     { "Toggle binary files", TM_CFG_HIDE_BINARIES },
-    { "Show all hidden paths", TM_CFG_UNHIDE_ALL },
+    { "Filter: Show All Hidden Items", TM_CFG_UNHIDE_ALL },
+    { "Filter: Hide Current File", TM_CFG_HIDE_SELECTED },
+    { "Filter: Hide Current Folder", TM_CFG_HIDE_FOLDER },
     { "Lens: File type", TM_CFG_LENS_BASE + TREEMAP_LENS_FILE_TYPE },
     { "Lens: Directory", TM_CFG_LENS_BASE + TREEMAP_LENS_DIRECTORY },
     { "Lens: Activity heat", TM_CFG_LENS_BASE + TREEMAP_LENS_ACTIVITY },
@@ -1536,6 +1540,8 @@ static void tm_text_click_open(AppState *st, const TreemapServices *svc, const c
 }
 
 static void tm_ui_open_folder_modal(App *app, AppState *st);
+static void tm_hidden_add(App *app, AppState *st, const char *path);
+static void tm_parent_path(const char *path, char *out, u32 cap);
 
 static void tm_after_state_undo(AppState *st) {
     st->lens_preview = st->lens;
@@ -1685,6 +1691,31 @@ static void tm_execute_cmd(App *app, AppState *st, const TreemapServices *svc, i
             st->preview_req_valid = 0;
             tm_mark_persist(st);
         }
+        return;
+    }
+    if (id == TM_CFG_HIDE_SELECTED) {
+        if (!st->selected_valid || !st->selected_path[0]) {
+            tm_set_toast(st, now, "Select a file or folder first");
+            return;
+        }
+        if (cstr_eq(st->selected_path, st->zoom_path)) {
+            tm_set_toast(st, now, "Cannot hide the open folder");
+            return;
+        }
+        tm_hidden_add(app, st, st->selected_path);
+        return;
+    }
+    if (id == TM_CFG_HIDE_FOLDER) {
+        if (!st->zoom_path[0]) {
+            tm_set_toast(st, now, "Zoom into a folder to hide it");
+            return;
+        }
+        char target[TM_HIDDEN_PATH_MAX];
+        cstr_fmt(target, sizeof(target), "%s", st->zoom_path);
+        char up[TM_APP_PATH_MAX];
+        tm_parent_path(target, up, sizeof(up));
+        tm_nav_enter(st, up[0] ? up : "");
+        tm_hidden_add(app, st, target);
         return;
     }
     if (id == TM_CFG_ANIM) {

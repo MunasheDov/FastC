@@ -107,6 +107,7 @@ typedef struct {
     i32 menu_is_dir;
     i32 menu_just_opened;
     i32 menu_sel;
+    i32 hidden_scroll;
 
     i32 modal;
     char modal_path[TM_APP_PATH_MAX];

@@ -19,6 +19,7 @@ enum {
     TM_PAL_SET_GIT_HUE = 2011,
     TM_PAL_SET_GIT_CHROMA = 2012,
     TM_PAL_SET_CHROMA_BOOST = 2013,
+    TM_PAL_ID_UNHIDE_BASE = 3000,
 };
 
 static const char *const TM_METRIC_LABELS[TM_METRIC_COUNT] = {
@@ -100,6 +101,8 @@ static const char *tm_ui_cmd_hint(i32 id) {
     if (id == TM_CFG_OPTIONS) return "Ctrl+,";
     if (id == TM_CFG_HELP) return "F1";
     if (id == TM_CFG_ANIM) return NULL;
+    if (id == TM_CFG_HIDE_SELECTED) return "H";
+    if (id == TM_CFG_HIDE_FOLDER) return "Shift+H";
     if (id == TM_CFG_LENS_BASE + TREEMAP_LENS_GIT_DIFF) return "G";
     return NULL;
 }
@@ -272,7 +275,9 @@ static void tm_hidden_add(App *app, AppState *st, const char *path) {
     }
     g_layout_valid = 0;
     tm_mark_persist(st);
-    tm_set_toast(st, tm_now_ms(&app->input), "Tile hidden (Show all hidden paths to restore)");
+    char msg[128];
+    cstr_fmt(msg, sizeof(msg), "Hidden %s (Hidden button restores)", tm_basename(path));
+    tm_set_toast(st, tm_now_ms(&app->input), msg);
 }
 
 static void tm_hidden_remove_at(App *app, AppState *st, i32 slot) {
@@ -707,6 +712,15 @@ static void tm_ui_shortcuts(App *app, AppState *st, const TreemapServices *svc, 
         return;
     }
     if (!ctrl && !alt) {
+        if (key_went_down(in, 'h') && st->selected_valid && st->selected_path[0]) {
+            char target[TM_HIDDEN_PATH_MAX];
+            target[0] = '\0';
+            if (key_is_held(in, KEY_SHIFT)) tm_parent_path(st->selected_path, target, sizeof(target));
+            else cstr_fmt(target, sizeof(target), "%s", st->selected_path);
+            if (target[0] && !cstr_eq(target, st->zoom_path)) tm_hidden_add(app, st, target);
+            tm_ui_consume_key(in, 'h');
+            return;
+        }
         if (key_went_down(in, 'p')) {
             undo_push(app, &st->preview_enabled, sizeof(st->preview_enabled));
             st->preview_enabled = !st->preview_enabled;
@@ -1054,19 +1068,24 @@ static void tm_ui_toolbar(App *app, AppState *st, const TreemapServices *svc,
 
     if (st->hidden_count > 0) {
         char hidden_label[32];
-        cstr_fmt(hidden_label, sizeof(hidden_label), "Hidden %d", Clamp(0, st->hidden_count, TM_HIDDEN_MAX));
+        cstr_fmt(hidden_label, sizeof(hidden_label), "Hidden (%d)", Clamp(0, st->hidden_count, TM_HIDDEN_MAX));
         UIWidget *hidden_btn = ui_button(app, "tm_hidden_btn", "%s", hidden_label);
         ui_apply_role(hidden_btn, UI_ROLE_SECONDARY);
         hidden_btn->width = ui_px(82.0f);
         hidden_btn->height = ui_px(30.0f);
-        hidden_btn->tooltip = "Hidden paths (click to show or unhide)";
+        hidden_btn->tooltip = "View or restore hidden files and folders";
         tm_ui_disable(hidden_btn, blocked);
         if (tm_ui_clicked(app, st, hidden_btn)) {
-            st->menu_kind = TM_MENU_HIDDEN;
-            st->menu_just_opened = 1;
-            st->menu_x = Max(8, app->input.screen_w - 324);
-            st->menu_y = 42;
-            ui_focus(app, NULL);
+            if (st->menu_kind == TM_MENU_HIDDEN) {
+                st->menu_kind = TM_MENU_NONE;
+            } else {
+                st->menu_kind = TM_MENU_HIDDEN;
+                st->menu_just_opened = 1;
+                st->hidden_scroll = 0;
+                st->menu_x = Max(8, app->input.screen_w - 324);
+                st->menu_y = 42;
+                ui_focus(app, NULL);
+            }
         }
     }
 
@@ -2322,7 +2341,7 @@ static void tm_ui_modal(App *app, AppState *st, const TreemapServices *svc, u64 
             { "Ctrl+,", "Options" },
             { "F1 / ?", "Keyboard shortcuts" },
             { "Delete", "Move selected item to Trash" },
-            { "H / Shift+H", "Hide hovered tile / parent folder" },
+            { "H / Shift+H", "Hide hovered or selected tile / parent folder" },
             { "Folders / Bins", "Toolbar toggles for folder wrappers and binary files" },
             { "Ctrl+Z / Ctrl+Y", "Undo / redo last settings edit or file operation" },
             { "Arrows", "Move selection between tiles" },
@@ -2349,12 +2368,35 @@ static void tm_ui_palette(App *app, AppState *st, const TreemapServices *svc, u6
     UIPaletteItem items[128];
     i32 n = 0;
     for (usize i = 0; i < ArrayCount(g_cmd_defs) && n < 110; ++i) {
+        i32 cid = g_cmd_defs[i].id;
+        if (cid == TM_CFG_UNHIDE_ALL && st->hidden_count <= 0) continue;
+        if (cid == TM_CFG_HIDE_FOLDER && !st->zoom_path[0]) continue;
+        if (cid == TM_CFG_HIDE_SELECTED && (!st->selected_valid || !st->selected_path[0])) continue;
         MemoryZero(&items[n], sizeof(items[n]));
         items[n].label = g_cmd_defs[i].label;
-        items[n].hint = tm_ui_cmd_hint(g_cmd_defs[i].id);
+        items[n].hint = tm_ui_cmd_hint(cid);
         items[n].category = "Commands";
-        items[n].id = g_cmd_defs[i].id;
+        items[n].id = cid;
         items[n].kind = UI_PAL_ACTION;
+        n++;
+    }
+    static char g_pal_unhide_labels[TM_HIDDEN_MAX][TM_HIDDEN_PATH_MAX + 32];
+    i32 hidden_n = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
+    for (i32 hi = 0; hi < hidden_n && n < 127; ++hi) {
+        const char *hpath = st->hidden_paths[hi];
+        if (!hpath[0]) continue;
+        cstr_fmt(g_pal_unhide_labels[hi], sizeof(g_pal_unhide_labels[hi]),
+                 "Filter: Unhide %s", tm_basename(hpath));
+        MemoryZero(&items[n], sizeof(items[n]));
+        items[n].label = g_pal_unhide_labels[hi];
+        items[n].hint = hpath;
+        items[n].category = "Hidden";
+        items[n].id = TM_PAL_ID_UNHIDE_BASE + hi;
+        items[n].kind = UI_PAL_ACTION;
+        u32 hnode = 0;
+        if (snap && svc->files->lookup && svc->files->lookup(snap, hpath, &hnode)) {
+            items[n].is_dir = (snap->nodes[hnode].flags & TM_NODE_DIR) ? 1 : 0;
+        }
         n++;
     }
     MemoryZero(&items[n], sizeof(items[n]));
@@ -2527,7 +2569,9 @@ static void tm_ui_palette(App *app, AppState *st, const TreemapServices *svc, u6
         tm_ui_reset_previews(st);
         tm_ui_apply_theme(st);
         ui_focus(app, NULL);
-        if (id >= TM_PAL_ID_FILE_BASE) {
+        if (id >= TM_PAL_ID_UNHIDE_BASE) {
+            tm_hidden_remove_at(app, st, id - TM_PAL_ID_UNHIDE_BASE);
+        } else if (id >= TM_PAL_ID_FILE_BASE) {
             i32 idx = id - TM_PAL_ID_FILE_BASE;
             if (idx >= 0 && idx < g_pal_count) {
                 char path[TM_APP_PATH_MAX];
@@ -2548,17 +2592,29 @@ static void tm_ui_palette(App *app, AppState *st, const TreemapServices *svc, u6
 }
 
 /* ---- Context menu, toast ---- */
-static void tm_ui_hidden_popover(App *app, AppState *st, u64 now_ms) {
+static void tm_ui_hidden_popover(App *app, AppState *st, const TreemapServices *svc, u64 now_ms) {
     FrameInput *in = &app->input;
+    const UITheme *th = ui_theme();
     i32 cnt = Clamp(0, st->hidden_count, TM_HIDDEN_MAX);
-    const char *labels[TM_HIDDEN_MAX];
-    i32 n = 0;
-    for (i32 i = 0; i < cnt; ++i) labels[n++] = st->hidden_paths[i];
+    if (cnt <= 0) {
+        st->menu_kind = TM_MENU_NONE;
+        return;
+    }
+    i32 row_h = 24;
+    i32 max_rows = 10;
+    i32 shown = Min(cnt, max_rows);
+    i32 pad = 8;
     i32 mw = 320;
-    i32 mh = Min(Max(120, n * 25 + 56), Max(140, app->input.screen_h - 60));
+    i32 mh = pad * 2 + 24 + 4 + shown * (row_h + 2) - 2;
     i32 mx = Clamp(4, st->menu_x, Max(4, app->input.screen_w - mw - 4));
     i32 my = Clamp(4, st->menu_y, Max(4, app->input.screen_h - mh - 4));
     DrawRect mr = draw_rect(mx, my, mw, mh);
+    st->hidden_scroll = Clamp(0, st->hidden_scroll, Max(0, cnt - max_rows));
+    if (cnt > max_rows && in->wheel_y != 0.0f &&
+        tm_rect_contains(mr, in->mouse_x, in->mouse_y)) {
+        f32 lines = get_scroll_lines(in, max_rows);
+        st->hidden_scroll = Clamp(0, st->hidden_scroll - (i32)(in->wheel_y * lines), cnt - max_rows);
+    }
     if (key_went_down(in, KEY_ESCAPE)) {
         st->menu_kind = TM_MENU_NONE;
         tm_ui_consume_key(in, KEY_ESCAPE);
@@ -2571,80 +2627,102 @@ static void tm_ui_hidden_popover(App *app, AppState *st, u64 now_ms) {
         st->menu_kind = TM_MENU_NONE;
         return;
     }
+    static char tipbuf[10][TM_HIDDEN_PATH_MAX + 48];
+    const FileIndexSnapshot *snap = svc && svc->files ? svc->files->acquire() : NULL;
     UIWidget *menu = ui_column(app, "tm_hidden_menu");
     menu->flags |= UI_FLOATING | UI_POPUP | UI_DRAW_BACKGROUND | UI_SHADOW;
     menu->x = mx;
     menu->y = my;
     menu->width = ui_px((f32)mw);
     menu->height = ui_px((f32)mh);
-    menu->padding = 6.0f;
-    menu->gap = 2.0f;
+    menu->padding = (f32)pad;
+    menu->gap = 4.0f;
     menu->radius = 4.0f;
-    menu->background = ui_theme()->popup_bg;
-    menu->border = ui_theme()->popup_border;
+    menu->background = th->popup_bg;
+    menu->border = th->popup_border;
     ui_begin(app, menu);
-    UIWidget *title = ui_label(app, "tm_hidden_title", "Hidden paths (%d)", cnt);
+    UIWidget *hdr = ui_row(app, "tm_hidden_hdr");
+    hdr->width = ui_fill();
+    hdr->height = ui_px(24.0f);
+    hdr->padding = 0.0f;
+    hdr->gap = 4.0f;
+    ui_begin(app, hdr);
+    UIWidget *title = ui_label(app, "tm_hidden_title", "Hidden (%d)", cnt);
     title->width = ui_fill();
-    title->height = ui_px(22.0f);
+    title->height = ui_px(24.0f);
+    title->padding = 0.0f;
     title->flags |= UI_BOLD | UI_ALIGN_LEFT;
-    title->color = ui_theme()->text_muted;
-    i32 rows = (mh - 52) / 25;
-    if (rows < 1) rows = 1;
+    title->color = th->text_muted;
+    title->tooltip = cnt > max_rows ? "Scroll to see more hidden items" : "Hidden files and folders";
+    UIWidget *all = ui_button(app, "tm_hidden_all", "Show all");
+    ui_apply_role(all, UI_ROLE_SECONDARY);
+    all->width = ui_px(80.0f);
+    all->height = ui_px(22.0f);
+    all->tooltip = "Restore all hidden files and folders";
+    i32 clear_all = ui_clicked(app, all);
+    ui_end(app);
     i32 picked = -1;
-    i32 clear_all = 0;
-    for (i32 i = 0; i < n && i < rows; ++i) {
+    for (i32 i = 0; i < shown; ++i) {
+        i32 slot = st->hidden_scroll + i;
+        if (slot >= cnt) break;
+        const char *hpath = st->hidden_paths[slot];
+        i32 is_dir = 0;
+        u32 node = 0;
+        if (snap && svc->files->lookup && svc->files->lookup(snap, hpath, &node)) {
+            is_dir = (snap->nodes[node].flags & TM_NODE_DIR) != 0;
+        }
         char key[32];
-        cstr_fmt(key, sizeof(key), "tm_hidden_item_%d", i);
-        UIWidget *b = ui_button(app, key, "%s", labels[i]);
+        cstr_fmt(key, sizeof(key), "tm_hidden_item_%d", slot);
+        char label[TM_HIDDEN_PATH_MAX + 16];
+        cstr_fmt(label, sizeof(label), "%s  \xc3\x97", tm_basename(hpath));
+        UIWidget *b = ui_button(app, key, "%s", label);
         ui_apply_role(b, UI_ROLE_QUIET);
         b->width = ui_fill();
-        b->height = ui_px(23.0f);
-        b->padding = 5.0f;
+        b->height = ui_px((f32)row_h);
+        b->padding = 6.0f;
         b->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
-        b->tooltip = labels[i];
-        if (ui_clicked(app, b)) picked = i;
+        b->background = th->control_bg;
+        b->border = th->border;
+        b->color = is_dir ? th->focus_border : th->text;
+        cstr_fmt(tipbuf[i], sizeof(tipbuf[i]), "Restore hidden %s %s",
+                 is_dir ? "folder" : "file", hpath);
+        b->tooltip = tipbuf[i];
+        if (ui_clicked(app, b)) picked = slot;
     }
-    if (n > rows) {
-        UIWidget *more = ui_label(app, "tm_hidden_more", "... %d more", n - rows);
-        more->width = ui_fill();
-        more->height = ui_px(18.0f);
-        more->color = ui_theme()->text_dim;
-        more->flags |= UI_ALIGN_LEFT | UI_ELLIPSIS;
-    }
-    UIWidget *row = ui_row(app, "tm_hidden_row");
-    row->width = ui_fill();
-    row->height = ui_px(24.0f);
-    row->padding = 0.0f;
-    row->gap = 4.0f;
-    ui_begin(app, row);
-    UIWidget *all = ui_button(app, "tm_hidden_all", "Show all");
-    ui_apply_role(all, UI_ROLE_PRIMARY);
-    all->width = ui_fill();
-    all->height = ui_px(23.0f);
-    all->tooltip = "Unhide every hidden path";
-    if (ui_clicked(app, all)) clear_all = 1;
     ui_end(app);
-    ui_end(app);
+    if (snap) svc->files->release(snap);
     if (clear_all) {
         tm_hidden_clear(app, st);
         st->menu_kind = TM_MENU_NONE;
     } else if (picked >= 0) {
         tm_hidden_remove_at(app, st, picked);
         if (st->hidden_count <= 0) st->menu_kind = TM_MENU_NONE;
+        st->hidden_scroll = Clamp(0, st->hidden_scroll, Max(0, st->hidden_count - max_rows));
     }
     (void)now_ms;
 }
 
 static void tm_ui_context_menu(App *app, AppState *st, const TreemapServices *svc, u64 now_ms) {
     if (st->menu_kind == TM_MENU_HIDDEN) {
-        tm_ui_hidden_popover(app, st, now_ms);
+        tm_ui_hidden_popover(app, st, svc, now_ms);
         return;
     }
     if (st->menu_kind != TM_MENU_CONTEXT) return;
     FrameInput *in = &app->input;
     i32 can_run = !st->menu_is_dir && svc->can_launch && svc->can_launch(st->menu_path);
-    const char *labels[8];
-    i32 ids[8];
+    char hide_self_lbl[160];
+    char hide_dir_lbl[160];
+    char hide_parent[TM_APP_PATH_MAX];
+    hide_parent[0] = '\0';
+    char hide_self[TM_APP_PATH_MAX];
+    cstr_fmt(hide_self, sizeof(hide_self), "%s", st->menu_path);
+    i32 can_hide_self = hide_self[0] && !cstr_eq(hide_self, st->zoom_path);
+    if (!st->menu_is_dir && hide_self[0]) {
+        tm_parent_path(hide_self, hide_parent, sizeof(hide_parent));
+        if (!hide_parent[0] || cstr_eq(hide_parent, st->zoom_path)) hide_parent[0] = '\0';
+    }
+    const char *labels[10];
+    i32 ids[10];
     i32 n = 0;
     labels[n] = st->menu_is_dir ? "Open folder" : "Open";
     ids[n++] = 1;
@@ -2665,6 +2743,16 @@ static void tm_ui_context_menu(App *app, AppState *st, const TreemapServices *sv
     if (st->menu_is_dir) {
         labels[n] = tm_is_favorite(st, st->menu_path) ? "Unpin folder" : "Pin folder";
         ids[n++] = 15;
+    }
+    if (can_hide_self) {
+        cstr_fmt(hide_self_lbl, sizeof(hide_self_lbl), "Hide %s  (H)", tm_basename(st->menu_path));
+        labels[n] = hide_self_lbl;
+        ids[n++] = 16;
+    }
+    if (hide_parent[0]) {
+        cstr_fmt(hide_dir_lbl, sizeof(hide_dir_lbl), "Hide folder %s", tm_basename(hide_parent));
+        labels[n] = hide_dir_lbl;
+        ids[n++] = 17;
     }
     i32 mw = 212;
     i32 mh = n * 25 + 10;
@@ -2740,6 +2828,10 @@ static void tm_ui_context_menu(App *app, AppState *st, const TreemapServices *sv
         tm_submit_simple(st, svc, TM_FILEOP_LAUNCH, st->menu_path, "", now_ms);
     } else if (picked == 15) {
         tm_fav_toggle(st, st->menu_path);
+    } else if (picked == 16) {
+        tm_hidden_add(app, st, st->menu_path);
+    } else if (picked == 17) {
+        tm_hidden_add(app, st, hide_parent);
     }
 }
 

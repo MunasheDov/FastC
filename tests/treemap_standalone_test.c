@@ -249,6 +249,74 @@ int main(void) {
     CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
     CHECK(cstr_find(out, "\"hidden_count\":0") != NULL);
 
+    /* H hides the selected directory; palette unhides it by name. */
+    const char *c_sel_dir[] = { FASTC_TREEMAP_BIN, "ctl", "selection", "dirA", NULL };
+    const char *c_hover_off[] = { FASTC_TREEMAP_BIN, "ctl", "hover", "10", "790", NULL };
+    const char *c_ctrl_p[] = { FASTC_TREEMAP_BIN, "ctl", "key", "ctrl+p", NULL };
+    const char *c_type_unhide[] = { FASTC_TREEMAP_BIN, "ctl", "type", "unhide dirA", NULL };
+    const char *c_pal_enter[] = { FASTC_TREEMAP_BIN, "ctl", "key", "enter", NULL };
+    CHECK(run_cmd(c_sel_dir, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(150);
+    CHECK(run_cmd(c_hover_off, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(150);
+    CHECK(run_cmd(c_key_h, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(350);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"hidden_count\":1") != NULL);
+    CHECK(run_cmd(c_ctrl_p, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_type_unhide, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_pal_enter, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"hidden_count\":0") != NULL);
+
+    /* Context menu Hide <file> hides the right-clicked file; palette unhides it. */
+    const char *c_rclick_body[] = { FASTC_TREEMAP_BIN, "ctl", "rclick", "200", "300", NULL };
+    const char *c_ctx_hide[] = { FASTC_TREEMAP_BIN, "ctl", "click", "260", "466", NULL };
+    const char *c_type_unhide_file[] = { FASTC_TREEMAP_BIN, "ctl", "type", "unhide big.dat", NULL };
+    CHECK(run_cmd(c_rclick_body, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"menu_kind\":2") != NULL);
+    CHECK(run_cmd(c_ctx_hide, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"hidden_count\":1") != NULL);
+    CHECK(run_cmd(c_ctrl_p, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_type_unhide_file, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_pal_enter, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"hidden_count\":0") != NULL);
+
+    /* Palette Filter: Hide Current Folder hides the zoomed folder and returns to its parent. */
+    const char *c_zoom_dir[] = { FASTC_TREEMAP_BIN, "ctl", "zoom", "dirA", NULL };
+    const char *c_type_hide_folder[] = { FASTC_TREEMAP_BIN, "ctl", "type", "hide current folder", NULL };
+    CHECK(run_cmd(c_zoom_dir, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_ctrl_p, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_type_hide_folder, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_pal_enter, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"hidden_count\":1") != NULL);
+    CHECK(cstr_find(out, "\"zoom\":\"\"") != NULL);
+    const char *c_type_show_all[] = { FASTC_TREEMAP_BIN, "ctl", "type", "show all hidden", NULL };
+    CHECK(run_cmd(c_ctrl_p, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_type_show_all, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_pal_enter, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"hidden_count\":0") != NULL);
+
     const char *c_folders_btn[] = { FASTC_TREEMAP_BIN, "ctl", "click", "674", "22", NULL };
     CHECK(run_cmd(c_folders_btn, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(300);
