@@ -84,10 +84,12 @@ endfunction()
 
 function(fastc_embed_blob app_name sym blob_path out_asm_var out_decl_var)
     get_filename_component(_abs "${blob_path}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_abs}")
     string(REPLACE "\\" "\\\\" _esc "${_abs}")
     string(REPLACE "\"" "\\\"" _esc "${_esc}")
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/gen")
     set(_asm "${CMAKE_CURRENT_BINARY_DIR}/gen/${app_name}_${sym}.S")
+    set(_asm_in "${_asm}.in")
     if(FASTC_TARGET_PLATFORM STREQUAL "win-x64")
         set(_section ".section .rdata,\"dr\"")
         set(_stack "")
@@ -96,7 +98,14 @@ function(fastc_embed_blob app_name sym blob_path out_asm_var out_decl_var)
         set(_stack ".section .note.GNU-stack,\"\",@progbits")
     endif()
     set(_content "${_section}\n.balign 16\n.globl ${sym}\n${sym}:\n.incbin \"${_esc}\"\n.globl ${sym}_end\n${sym}_end:\n${_stack}\n")
-    file(GENERATE OUTPUT "${_asm}" CONTENT "${_content}")
+    file(WRITE "${_asm_in}" "${_content}")
+    add_custom_command(
+        OUTPUT "${_asm}"
+        COMMAND "${CMAKE_COMMAND}" -E copy "${_asm_in}" "${_asm}"
+        DEPENDS "${_abs}" "${_asm_in}"
+        COMMENT "Embedding ${blob_path} in ${app_name}"
+        VERBATIM
+    )
     set(${out_asm_var} "${_asm}" PARENT_SCOPE)
     set(${out_decl_var} "extern const u8 ${sym}[];\n" PARENT_SCOPE)
 endfunction()
