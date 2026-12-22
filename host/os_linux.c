@@ -824,7 +824,7 @@ struct OsDirWatch {
 
 static u32 linux_watch_mask(void) {
     return IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_MODIFY |
-           IN_ATTRIB | IN_CLOSE_WRITE | IN_DELETE_SELF | IN_MOVE_SELF;
+           IN_ATTRIB | IN_CLOSE_WRITE | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR;
 }
 #endif
 
@@ -854,7 +854,7 @@ OsDirWatch *os_dir_watch_open(const char *root) {
 b32 os_dir_watch_add(OsDirWatch *watch, const char *dir_path) {
 #if defined(__linux__)
     if (!watch || watch->fd < 0 || !dir_path || !dir_path[0]) return 0;
-    return inotify_add_watch(watch->fd, dir_path, linux_watch_mask()) >= 0 ? 1 : 0;
+    return inotify_add_watch(watch->fd, dir_path, linux_watch_mask() | IN_DONT_FOLLOW) >= 0 ? 1 : 0;
 #else
     (void)watch;
     (void)dir_path;
@@ -872,12 +872,18 @@ i32 os_dir_watch_poll(OsDirWatch *watch) {
             char data[4096];
         } buf;
         isize n = read(watch->fd, buf.data, sizeof(buf.data));
-        if (n > 0) {
-            changed = 1;
-            continue;
-        }
         if (n < 0 && errno == EINTR) continue;
-        break;
+        if (n < 0 && errno == EAGAIN) break;
+        if (n <= 0) return -1;
+        changed = 1;
+        /* A lost watch or overflow invalidates coverage even when the next
+         * snapshot contains exactly the same directory paths. */
+        for (usize pos = 0; pos + sizeof(struct inotify_event) <= (usize)n;) {
+            const struct inotify_event *event = (const struct inotify_event *)(buf.data + pos);
+            if (event->mask & (IN_Q_OVERFLOW | IN_IGNORED | IN_UNMOUNT |
+                               IN_DELETE_SELF | IN_MOVE_SELF)) return -1;
+            pos += sizeof(*event) + event->len;
+        }
     }
     return changed;
 #else

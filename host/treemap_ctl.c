@@ -197,6 +197,10 @@ static void json_begin_ok(StrBuf *sb, const char *cmd, const FileIndexSnapshot *
     j_bool(sb, scanning);
     j_key(sb, "truncated");
     j_bool(sb, snap && (snap->flags & TM_INDEX_FLAG_TRUNCATED));
+    j_key(sb, "summarized");
+    j_bool(sb, snap && (snap->flags & TM_INDEX_FLAG_SUMMARIZED));
+    j_key(sb, "scan_error");
+    j_bool(sb, snap && (snap->flags & TM_INDEX_FLAG_ERROR));
 }
 
 static void node_name_copy(const FileIndexSnapshot *snap, u32 node, char *out, u32 cap) {
@@ -243,7 +247,7 @@ static i32 emit_node_json(StrBuf *sb, const FileIndexSnapshot *snap, u32 node, u
     const LineCountAPI *lc = line_count_api();
     TmLensNode lens;
     MemoryZeroStruct(&lens);
-    if (lc && lc->get_lens && lc->get_lens(node, &lens)) {
+    if (!(n->flags & (TM_NODE_GROUP | TM_NODE_SUMMARY)) && lc && lc->get_lens && lc->get_lens(node, &lens)) {
         sb_cstr(sb, ",\"lines\":");
         sb_u64(sb, lens.lines);
         sb_cstr(sb, ",\"code_lines\":");
@@ -369,7 +373,7 @@ static void ctl_cmd_sizes(StrBuf *sb, u32 cap, i32 argc, char **argv, const char
     if (snap->nodes[node].flags & TM_NODE_DIR) {
         u32 child = snap->nodes[node].first_child;
         u32 guard = 0;
-        arr = (u32 *)os_mem_alloc(sizeof(u32) * TM_INDEX_CHILDREN_MAX);
+        arr = (u32 *)os_mem_alloc(sizeof(u32) * snap->node_count);
         if (!arr) {
             idx->release(snap);
             ctl_error_json(NULL, 0, "oom", "out of memory");
@@ -377,7 +381,7 @@ static void ctl_cmd_sizes(StrBuf *sb, u32 cap, i32 argc, char **argv, const char
             return;
         }
         while (child != 0xffffffffu && child < snap->node_count &&
-               guard < TM_INDEX_CHILDREN_MAX && guard < snap->node_count) {
+               guard < snap->node_count) {
             arr[count++] = child;
             child = snap->nodes[child].next_sibling;
             guard++;
@@ -739,7 +743,7 @@ static void ctl_cmd_stats(StrBuf *sb, u32 cap, i32 argc, char **argv) {
             dir_count++;
             continue;
         }
-        if (n->flags & TM_NODE_SYMLINK) continue;
+        if (n->flags & (TM_NODE_SYMLINK | TM_NODE_GROUP)) continue;
         file_count++;
         total_bytes += n->bytes;
         char name[512];
@@ -770,6 +774,12 @@ static void ctl_cmd_stats(StrBuf *sb, u32 cap, i32 argc, char **argv) {
             j--;
         }
         exts[j + 1] = key;
+    }
+    if (snap->flags & TM_INDEX_FLAG_SUMMARIZED) {
+        const FileIndexNode *scope = &snap->nodes[under_node];
+        total_bytes = scope->bytes;
+        file_count = scope->file_count;
+        dir_count = scope->dir_count;
     }
     json_begin_ok(sb, "stats", snap);
     j_key(sb, "files");

@@ -436,7 +436,8 @@ int main(void) {
     CHECK(fs_index_lookup(lsnap, "b.h", &n_bh) != 0);
     CHECK(fs_index_lookup(lsnap, "notes.c", &n_notes) != 0);
     u32 absent = 0;
-    CHECK(fs_index_lookup(lsnap, ".hidden/secret.txt", &absent) == 0);
+    u32 secret = 0;
+    CHECK(fs_index_lookup(lsnap, ".hidden/secret.txt", &secret) != 0);
     CHECK(fs_index_lookup(lsnap, ".fastc-repetition.tsv", &absent) == 0);
     fs_index_api()->release(lsnap);
     lc->request();
@@ -475,10 +476,10 @@ int main(void) {
     CHECK(g_lens_nodes[0].lint_total == g_lens_nodes[n_ac].lint_total);
     CHECK(g_lens_nodes[0].lines == g_lens_nodes[n_plain].lines + g_lens_nodes[n_fake].lines +
                                        g_lens_nodes[n_ac].lines + g_lens_nodes[n_bh].lines +
-                                       g_lens_nodes[n_notes].lines);
+                                       g_lens_nodes[n_notes].lines + g_lens_nodes[secret].lines);
     CHECK(g_lens_nodes[0].code_lines == g_lens_nodes[n_fake].code_lines +
                                             g_lens_nodes[n_ac].code_lines +
-                                            g_lens_nodes[n_bh].code_lines);
+                                            g_lens_nodes[n_bh].code_lines + g_lens_nodes[secret].code_lines);
     CHECK(lens_sum.max_fan_in >= 1);
     CHECK(lens_sum.max_fan_out >= 1);
     CHECK(lens_sum.lint_max_file >= g_lens_nodes[n_ac].lint_total);

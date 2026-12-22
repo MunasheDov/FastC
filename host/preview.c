@@ -462,10 +462,14 @@ static void pv_swap_locked(PrevBuf *b) {
     if (g_prev.cond) os_cond_broadcast(g_prev.cond);
 }
 
+static i32 pv_current_locked(u64 token, u64 generation) {
+    return token == g_prev.req_token && (!generation || generation == fs_index_api()->generation());
+}
+
 static void pv_publish(PrevBuf *b, u64 token) {
     if (!b) return;
     pv_lock();
-    if (g_prev.req_token != token || !g_prev.mu) {
+    if (!g_prev.mu || !pv_current_locked(token, b->pub.generation)) {
         pv_unlock();
         pv_free(b);
         return;
@@ -478,6 +482,7 @@ static const PreviewSnapshot *pv_acquire(void) {
     if (!g_prev.mu) return NULL;
     pv_lock();
     PrevBuf *b = g_prev.current;
+    if (b && !pv_current_locked(b->pub.token, b->pub.generation)) b = NULL;
     if (b) b->refs++;
     const PreviewSnapshot *pub = b ? &b->pub : NULL;
     pv_unlock();
@@ -829,6 +834,10 @@ static void pv_worker_job(const void *raw, void *user_ctx) {
     (void)user_ctx;
     PrevJob job;
     MemoryCopy(&job, raw, sizeof(job));
+    pv_lock();
+    i32 current = pv_current_locked(job.token, job.generation);
+    pv_unlock();
+    if (!current) return;
     PrevBuf *out = pv_alloc();
     if (!out) return;
     out->pub.token = job.token;
@@ -839,37 +848,34 @@ static void pv_worker_job(const void *raw, void *user_ctx) {
     pv_publish(out, job.token);
 }
 
-static void pv_publish_loading(const char *relpath, u64 token, u64 generation) {
-    PrevBuf *b = pv_alloc();
-    if (!b) return;
-    b->pub.token = token;
-    b->pub.generation = generation;
-    b->pub.state = TM_PREVIEW_STATE_LOADING;
-    b->pub.kind = TM_PREVIEW_KIND_NONE;
-    cstr_fmt(b->pub.path, sizeof(b->pub.path), "%s", relpath ? relpath : "");
-    pv_lock();
-    if (g_prev.req_token == token) pv_swap_locked(b);
-    else pv_free(b);
-    pv_unlock();
-}
-
 static void pv_request(const char *relpath, i32 want_diff, u64 generation) {
     if (!g_prev.worker) return;
     PrevJob job;
     MemoryZeroStruct(&job);
     pv_lock();
+    if (generation && generation != fs_index_api()->generation()) {
+        pv_unlock();
+        return;
+    }
     job.token = ++g_prev.req_token;
     cstr_fmt(job.root, sizeof(job.root), "%s", g_prev.root);
     cstr_fmt(job.relpath, sizeof(job.relpath), "%s", relpath ? relpath : "");
     job.want_diff = want_diff != 0;
     job.generation = generation;
-    pv_unlock();
-    pv_publish_loading(job.relpath, job.token, generation);
+    PrevBuf *b = pv_alloc();
+    if (b) {
+        b->pub.token = job.token;
+        b->pub.generation = generation;
+        b->pub.state = TM_PREVIEW_STATE_LOADING;
+        cstr_fmt(b->pub.path, sizeof(b->pub.path), "%s", job.relpath);
+        pv_swap_locked(b);
+    }
+    /* Submit in token order so an older request cannot displace a newer one. */
     os_worker_submit(g_prev.worker, &job);
+    pv_unlock();
 }
 
-static void pv_cancel(void) {
-    pv_lock();
+static void pv_cancel_locked(void) {
     g_prev.req_token++;
     PrevBuf *b = pv_alloc();
     if (b) {
@@ -878,6 +884,11 @@ static void pv_cancel(void) {
         b->pub.token = g_prev.req_token;
         pv_swap_locked(b);
     }
+}
+
+static void pv_cancel(void) {
+    pv_lock();
+    pv_cancel_locked();
     pv_unlock();
 }
 
@@ -1056,7 +1067,7 @@ static void pv_set_root(const char *root) {
     MemoryZeroStruct(&g_git_sum);
     g_git_revision++;
     if (g_git_revision == 0) g_git_revision = 1;
-    g_prev.req_token++;
+    pv_cancel_locked();
     g_prev.dirty = 1;
     pv_unlock();
     if (root && root[0] && !os_thread_spawn_detached(pv_repo_probe_thread, (void *)(uptr)token)) {

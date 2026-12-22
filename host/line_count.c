@@ -661,19 +661,16 @@ static void lc_job(const void *raw_req, void *user_ctx) {
     if (!req) return;
     u64 want = req->generation;
     const FileIndexSnapshot *snap = fs_index_api()->acquire();
-    if (!snap) return;
-    u64 gen = snap->generation;
+    u64 gen = snap ? snap->generation : 0;
     lc_lock();
     if (g_lc_pending_gen == want) g_lc_pending_gen = 0;
-    g_lc_running_gen = gen;
-    lc_unlock();
     if (want != gen) {
-        lc_lock();
-        if (g_lc_running_gen == gen) g_lc_running_gen = 0;
         lc_unlock();
-        fs_index_api()->release(snap);
+        if (snap) fs_index_api()->release(snap);
         return;
     }
+    g_lc_running_gen = gen;
+    lc_unlock();
 
     u32 count = snap->node_count;
     if (count > TM_INDEX_MAX_NODES) count = TM_INDEX_MAX_NODES;
@@ -849,18 +846,15 @@ static void lc_job(const void *raw_req, void *user_ctx) {
 
 static void lc_request(void) {
     if (!g_lc_ready || !g_lc_worker) return;
-    u64 gen = fs_index_api()->generation();
-    if (gen == 0) return;
-    LcReq req;
-    req.generation = gen;
-    i32 submit = 0;
+    /* Keep the coalescing worker's pending slot in sync with pending_gen. */
     lc_lock();
-    if (gen != g_lc_running_gen && gen != g_lc_pub_gen && gen != g_lc_pending_gen) {
+    u64 gen = fs_index_api()->generation();
+    if (gen && gen != g_lc_running_gen && gen != g_lc_pub_gen && gen != g_lc_pending_gen) {
+        LcReq req = { .generation = gen };
         g_lc_pending_gen = gen;
-        submit = 1;
+        os_worker_submit(g_lc_worker, &req);
     }
     lc_unlock();
-    if (submit) os_worker_submit(g_lc_worker, &req);
 }
 
 static u64 lc_revision(void) {
@@ -879,6 +873,11 @@ static i32 lc_running(void) {
     return run;
 }
 
+/* Node indices belong to a single snapshot, including during a rescan. */
+static i32 lc_current_locked(void) {
+    return g_lc_pub_gen != 0 && g_lc_pub_gen == fs_index_api()->generation();
+}
+
 static i32 lc_copy(u32 *out, u32 cap, u64 *out_generation, u32 *out_count, i32 *out_running) {
     i32 ok = 0;
     u64 gen = 0;
@@ -886,7 +885,7 @@ static i32 lc_copy(u32 *out, u32 cap, u64 *out_generation, u32 *out_count, i32 *
     i32 run = 0;
     lc_lock();
     run = (g_lc_running_gen != 0 || g_lc_pending_gen != 0) ? 1 : 0;
-    if (g_lc_pub_gen != 0) {
+    if (lc_current_locked()) {
         gen = g_lc_pub_gen;
         count = g_lc_pub_count;
         if (out && cap > 0) {
@@ -910,7 +909,7 @@ static i32 lc_copy_lens(TmLensNode *out, u32 cap, TmLensSummary *out_summary,
     i32 run = 0;
     lc_lock();
     run = (g_lc_running_gen != 0 || g_lc_pending_gen != 0) ? 1 : 0;
-    if (g_lc_pub_gen != 0) {
+    if (lc_current_locked()) {
         gen = g_lc_pub_gen;
         if (out && cap > 0) {
             u32 n = g_lc_pub_count < cap ? g_lc_pub_count : cap;
@@ -928,10 +927,9 @@ static i32 lc_copy_lens(TmLensNode *out, u32 cap, TmLensSummary *out_summary,
 
 static i32 lc_get_lens(u32 node, TmLensNode *out) {
     if (!out) return 0;
-    u64 current_gen = fs_index_api()->generation();
     i32 ok = 0;
     lc_lock();
-    if (g_lc_pub_gen != 0 && g_lc_pub_gen == current_gen && node < g_lc_pub_count) {
+    if (lc_current_locked() && node < g_lc_pub_count) {
         *out = g_lens_pub[node];
         ok = 1;
     }
@@ -942,7 +940,7 @@ static i32 lc_get_lens(u32 node, TmLensNode *out) {
 static i32 lc_needs_redraw(void) {
     i32 dirty = 0;
     lc_lock();
-    if (g_lc_rev != g_lc_seen_rev || g_lc_running_gen != 0 || g_lc_pending_gen != 0) dirty = 1;
+    if ((g_lc_rev != g_lc_seen_rev && lc_current_locked()) || g_lc_running_gen != 0 || g_lc_pending_gen != 0) dirty = 1;
     lc_unlock();
     return dirty;
 }

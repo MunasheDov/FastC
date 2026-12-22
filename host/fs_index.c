@@ -1,10 +1,7 @@
 #include "fs_index.h"
 #include "os.h"
 
-/* Bounded asynchronous directory index. All scanning happens on detached
- * worker threads; UI/control threads only take short-lived references to
- * immutable published snapshots. */
-
+/* One coalescing worker. Only immutable snapshots cross the worker boundary. */
 typedef struct {
     FileIndexSnapshot pub;
     FileIndexNode *nodes;
@@ -14,58 +11,46 @@ typedef struct {
 } SnapBuf;
 
 typedef struct {
-    OsMutex *mu;
     OsCond *cond;
+    OsAsyncWorker *worker;
     SnapBuf *current;
     u64 generation;
-    volatile u64 token;
+    u64 token;
+    u64 epoch;
     char root[TM_INDEX_ROOT_MAX];
-    i32 root_valid;
-    i32 scan_active;
-    i32 rescan_pending;
+    char focus[TM_INDEX_PATH_MAX];
+    i32 stopping;
     i32 dirty;
     u64 publish_count;
 } IndexState;
 
 typedef struct {
-    char name[512];
-    u64 bytes;
-    u64 mtime_sec;
-    u16 flags;
-} ScanChild;
-
-typedef struct {
     u64 token;
-    char root[TM_INDEX_PATH_MAX];
-    u32 node_cap;
-    u32 names_cap;
-    FileIndexNode *nodes;
-    char *names;
-    u32 node_count;
-    u32 names_used;
-    u32 flags;
-    volatile i32 cancel;
-    u64 start_ns;
-} ScanJob;
+    char root[TM_INDEX_ROOT_MAX];
+    char focus[TM_INDEX_PATH_MAX];
+} ScanRequest;
 
 static IndexState g_idx;
-static i32 g_idx_ready;
+/* Process lifetime: a late release or waiter may straddle shutdown/re-init. */
+static OsMutex *g_idx_mu;
 
-static void idx_start_scan(const char *root);
+static OsMutex *idx_mutex(void) {
+    return __atomic_load_n(&g_idx_mu, __ATOMIC_ACQUIRE);
+}
+
+static void idx_lock(void) {
+    os_mutex_lock(idx_mutex());
+}
+
+static void idx_unlock(void) {
+    os_mutex_unlock(idx_mutex());
+}
 
 static void snap_free(SnapBuf *s) {
     if (!s) return;
     os_mem_free(s->nodes);
     os_mem_free(s->names);
     os_mem_free(s);
-}
-
-static void idx_lock(void) {
-    if (g_idx.mu) os_mutex_lock(g_idx.mu);
-}
-
-static void idx_unlock(void) {
-    if (g_idx.mu) os_mutex_unlock(g_idx.mu);
 }
 
 static SnapBuf *idx_alloc_snap(u32 node_cap, u32 names_cap) {
@@ -95,11 +80,12 @@ static void idx_empty_root(SnapBuf *s, const char *root, u32 flags) {
     s->nodes[0].name_off = 0;
     s->nodes[0].name_len = 0;
     s->nodes[0].flags = TM_NODE_DIR;
+    if (flags & TM_INDEX_FLAG_ERROR) s->nodes[0].flags |= TM_NODE_ERROR | TM_NODE_TRUNCATED;
     cstr_fmt(s->pub.root, sizeof(s->pub.root), "%s", root ? root : "");
 }
 
 static const FileIndexSnapshot *idx_acquire(void) {
-    if (!g_idx_ready) return NULL;
+    if (!idx_mutex()) return NULL;
     idx_lock();
     SnapBuf *s = g_idx.current;
     if (s) s->refs++;
@@ -119,354 +105,365 @@ static void idx_release(const FileIndexSnapshot *pub) {
     idx_unlock();
 }
 
-static SnapBuf *idx_swap_locked(SnapBuf *s) {
-    s->pub.generation = ++g_idx.generation;
-    s->current = 1;
+static void idx_swap_locked(SnapBuf *s) {
     SnapBuf *old = g_idx.current;
     g_idx.current = s;
     if (old) {
         old->current = 0;
-        if (old->refs == 0) {
-            snap_free(old);
-            old = NULL;
+        if (!old->refs) snap_free(old);
+    }
+    if (s) {
+        s->pub.generation = ++g_idx.generation;
+        s->current = 1;
+        g_idx.publish_count++;
+    }
+    g_idx.dirty = s != NULL;
+    os_cond_broadcast(g_idx.cond);
+}
+
+static i32 job_cancelled(const ScanRequest *req) {
+    return __atomic_load_n(&g_idx.token, __ATOMIC_RELAXED) != req->token;
+}
+
+static u32 idx_node_path(const FileIndexSnapshot *snap, u32 node, char *out, u32 cap);
+
+/* Scratch storage grows independently of the publication budgets. Keep
+ * arithmetic representable, including the invalid index sentinel. */
+enum {
+    SCAN_NODE_LIMIT = 1u << 24,
+    SCAN_NAME_LIMIT = 1u << 30,
+};
+
+#define NO_NODE 0xffffffffu
+
+static void scan_error(SnapBuf *s, u32 dir) {
+    s->nodes[dir].flags |= TM_NODE_TRUNCATED | TM_NODE_ERROR;
+    s->pub.flags |= TM_INDEX_FLAG_TRUNCATED | TM_INDEX_FLAG_ERROR;
+}
+
+/* Sort contiguous sibling runs in place before any child is visited. The
+ * text kernel sorts only string offsets and isn't linked into service tests. */
+static i32 scan_before(const FileIndexNode *a, const FileIndexNode *b, const char *names) {
+    if ((a->flags ^ b->flags) & TM_NODE_DIR) return a->flags & TM_NODE_DIR;
+    return cstr_cmp(names + a->name_off, names + b->name_off) < 0;
+}
+
+static void scan_sort(FileIndexNode *a, u32 count, const char *names, const ScanRequest *req) {
+    u32 start = count / 2;
+    u32 end = count;
+    while (end > 1) {
+        if (job_cancelled(req)) return;
+        u32 pos = 0;
+        FileIndexNode key;
+        if (start) {
+            pos = --start;
+            key = a[pos];
+        } else {
+            key = a[--end];
+            a[end] = a[0];
         }
+        while (pos < end / 2) {
+            u32 child = pos * 2 + 1;
+            if (child + 1 < end && scan_before(a + child, a + child + 1, names)) child++;
+            if (!scan_before(&key, a + child, names)) break;
+            a[pos] = a[child];
+            pos = child;
+        }
+        a[pos] = key;
     }
-    g_idx.dirty = 1;
-    g_idx.publish_count++;
-    if (g_idx.cond) os_cond_broadcast(g_idx.cond);
-    return old;
 }
 
-static void idx_publish(SnapBuf *s) {
-    if (!s) return;
-    if (!g_idx_ready) {
-        snap_free(s);
-        return;
+static i32 scan_grow(SnapBuf *s, u32 *nodes, u32 *names, u32 len) {
+    if (s->pub.node_count >= *nodes) {
+        if (*nodes >= SCAN_NODE_LIMIT) return 0;
+        u32 cap = *nodes * 2;
+        FileIndexNode *p = os_mem_realloc(s->nodes, sizeof(*p) * cap);
+        if (!p) return 0;
+        s->nodes = p;
+        s->pub.nodes = p;
+        *nodes = cap;
     }
-    idx_lock();
-    idx_swap_locked(s);
-    idx_unlock();
+    if (len > *names - s->pub.names_used) {
+        if (*names >= SCAN_NAME_LIMIT) return 0;
+        u32 cap = *names * 2;
+        char *p = os_mem_realloc(s->names, cap);
+        if (!p) return 0;
+        s->names = p;
+        s->pub.names = p;
+        *names = cap;
+    }
+    return 1;
 }
 
-static void idx_publish_if_token(SnapBuf *s, u64 token, i32 *out_published) {
-    if (out_published) *out_published = 0;
-    if (!s) return;
-    if (!g_idx_ready) {
-        snap_free(s);
-        return;
-    }
-    idx_lock();
-    if (__atomic_load_n(&g_idx.token, __ATOMIC_RELAXED) != token) {
-        idx_unlock();
-        snap_free(s);
-        return;
-    }
-    idx_swap_locked(s);
-    if (out_published) *out_published = 1;
-    idx_unlock();
+static void scan_add_totals(FileIndexNode *p, const FileIndexNode *n) {
+    if (p->bytes > 0xffffffffffffffffULL - n->bytes) p->bytes = 0xffffffffffffffffULL;
+    else p->bytes += n->bytes;
+    p->file_count += n->file_count;
+    p->dir_count += n->dir_count + ((n->flags & TM_NODE_DIR) != 0);
 }
 
-static void idx_publish_empty(const char *root, u32 flags) {
-    SnapBuf *s = idx_alloc_snap(1, 2);
-    if (!s) return;
-    idx_empty_root(s, root, flags);
-    idx_publish(s);
-}
-
-static i32 job_cancelled(const ScanJob *job) {
-    if (__atomic_load_n(&job->cancel, __ATOMIC_RELAXED)) return 1;
-    return __atomic_load_n(&g_idx.token, __ATOMIC_RELAXED) != job->token;
-}
-
-static u32 scan_path_for(const ScanJob *job, u32 node, char *out, u32 cap) {
-    u32 stack_nodes[TM_INDEX_DEPTH_MAX + 2];
-    u32 stack_len = 0;
-    u32 cur = node;
-    while (cur != 0 && cur != 0xffffffffu && stack_len < ArrayCount(stack_nodes)) {
-        if (cur >= job->node_count) return 0;
-        stack_nodes[stack_len++] = cur;
-        cur = job->nodes[cur].parent;
-    }
-    StrBuf sb = sb_from_buf(out, cap);
-    sb_cstr(&sb, job->root);
-    for (u32 i = stack_len; i > 0; --i) {
-        const FileIndexNode *n = &job->nodes[stack_nodes[i - 1]];
-        if (n->name_len == 0) continue;
-        if (sb.len + 1 + (u32)n->name_len >= sb.cap) return 0;
-        sb_char(&sb, '/');
-        sb_s8(&sb, s8_from_parts(job->names + n->name_off, (isize)n->name_len));
-    }
-    return sb.len;
-}
-
-static void scan_add_node(ScanJob *job, u32 parent, const char *name, u32 name_len,
-                          u64 bytes, u64 mtime_sec, u16 flags) {
-    if (job->node_count >= job->node_cap || job->names_used + name_len + 1 > job->names_cap) {
-        job->flags |= TM_INDEX_FLAG_TRUNCATED;
-        return;
-    }
-    u32 node = job->node_count++;
-    u32 name_off = job->names_used;
-    MemoryCopy(job->names + name_off, name, name_len);
-    job->names[name_off + name_len] = '\0';
-    job->names_used += name_len + 1;
-
-    FileIndexNode *n = &job->nodes[node];
-    n->parent = parent;
-    n->first_child = 0xffffffffu;
-    n->name_off = name_off;
-    n->name_len = (u16)name_len;
-    n->flags = flags;
-    n->bytes = bytes;
-    n->mtime_sec = mtime_sec;
-    n->file_count = 0;
-    n->dir_count = 0;
-    if (!(flags & TM_NODE_DIR) && !(flags & TM_NODE_SYMLINK)) n->file_count = 1;
-
-    FileIndexNode *p = &job->nodes[parent];
-    n->next_sibling = p->first_child;
-    p->first_child = node;
-}
-
-static void scan_job_run(ScanJob *job) {
-    job->start_ns = os_now_ns();
-    FileIndexNode *root = &job->nodes[0];
-    root->parent = 0xffffffffu;
-    root->first_child = 0xffffffffu;
-    root->next_sibling = 0xffffffffu;
-    root->flags = TM_NODE_DIR;
-    job->node_count = 1;
-    job->names_used = 1;
-    job->names[0] = '\0';
-
-    u32 *queue = (u32 *)os_mem_alloc(sizeof(u32) * (job->node_cap ? job->node_cap : 1));
-    ScanChild *children = (ScanChild *)os_mem_alloc(sizeof(ScanChild) * TM_INDEX_CHILDREN_MAX);
-    if (!queue || !children) {
-        os_mem_free(queue);
-        os_mem_free(children);
-        job->flags |= TM_INDEX_FLAG_TRUNCATED;
-        return;
-    }
-
-    u32 head = 0;
-    u32 tail = 0;
-    queue[tail++] = 0;
-    char dir_path[TM_INDEX_PATH_MAX];
-
-    while (head < tail) {
-        if (job_cancelled(job)) break;
-        u32 node = queue[head++];
-        if (node >= job->node_count) continue;
-        FileIndexNode *dir_node = &job->nodes[node];
-        if (dir_node->flags & TM_NODE_SYMLINK) continue;
-        u32 depth = 0;
-        for (u32 cur = node; cur != 0 && cur != 0xffffffffu; ) {
-            if (cur >= job->node_count) break;
-            cur = job->nodes[cur].parent;
+/* Children appended to the tree double as a breadth-first work queue. */
+static SnapBuf *scan_tree(const ScanRequest *req) {
+    u32 nodes = 256;
+    u32 names = 4096;
+    SnapBuf *s = idx_alloc_snap(nodes, names);
+    if (!s) return NULL;
+    idx_empty_root(s, req->root, TM_INDEX_FLAG_COMPLETE);
+    char path[TM_INDEX_PATH_MAX];
+    u32 prefix = (u32)cstr_len(req->root);
+    MemoryCopy(path, req->root, prefix);
+    if (prefix && path[prefix - 1] != '/') path[prefix++] = '/';
+    u32 depth = 0;
+    u32 next_level = 1;
+    i32 full = 0;
+    for (u32 i = 0; i < s->pub.node_count && !full && !job_cancelled(req); i++) {
+        if (i == next_level) {
+            next_level = s->pub.node_count;
             depth++;
-            if (depth > TM_INDEX_DEPTH_MAX) break;
         }
-        if (depth >= TM_INDEX_DEPTH_MAX) {
-            dir_node->flags |= TM_NODE_TRUNCATED;
-            job->flags |= TM_INDEX_FLAG_TRUNCATED;
+        if (!(s->nodes[i].flags & TM_NODE_DIR)) continue;
+        path[prefix] = 0;
+        if (depth >= TM_INDEX_DEPTH_MAX ||
+            (i && !idx_node_path(&s->pub, i, path + prefix, sizeof(path) - prefix))) {
+            scan_error(s, i);
             continue;
         }
-        if (scan_path_for(job, node, dir_path, sizeof(dir_path)) == 0) {
-            dir_node->flags |= TM_NODE_ERROR;
-            continue;
-        }
-        OsDir *dir = os_dir_open(dir_path);
+        OsDir *dir = os_dir_open(path);
         if (!dir) {
-            dir_node->flags |= TM_NODE_ERROR;
+            scan_error(s, i);
             continue;
         }
-        u32 child_count = 0;
-        b32 enumerate = 1;
-        while (enumerate) {
-            if ((child_count & 63u) == 0u && job_cancelled(job)) break;
-            char name[512];
-            OsStat st;
-            if (!os_dir_next_stat(dir, name, sizeof(name), &st)) break;
-            if (child_count >= TM_INDEX_CHILDREN_MAX) {
-                job->flags |= TM_INDEX_FLAG_TRUNCATED;
-                dir_node->flags |= TM_NODE_TRUNCATED;
+        u32 first = s->pub.node_count;
+        OsStat st;
+        char name[1024];
+        u32 seen = 0;
+        while (!job_cancelled(req) && os_dir_next_stat(dir, name, sizeof(name), &st)) {
+            if (++seen > SCAN_NODE_LIMIT) {
+                scan_error(s, i);
                 break;
             }
-            usize name_len = cstr_len(name);
-            if (name_len == 0 || name_len >= sizeof(children[0].name)) {
-                job->flags |= TM_INDEX_FLAG_TRUNCATED;
+            if (st.is_symlink) continue;
+            if (!st.exists || !name[0]) {
+                scan_error(s, i);
                 continue;
             }
-            i32 is_symlink = st.is_symlink != 0;
-            i32 is_dir = st.is_dir != 0 && !is_symlink;
-            i32 is_file = st.is_file != 0 && !is_symlink;
-            if (is_symlink || (!is_dir && !is_file)) continue;
-            if (is_dir && name[0] == '.') continue;
-            if (node == 0 && cstr_eq(name, ".fastc-repetition.tsv")) continue;
-            MemoryCopy(children[child_count].name, name, name_len + 1);
-            children[child_count].bytes = is_file ? st.size : 0;
-            children[child_count].mtime_sec = st.mtime_sec > 0 ? (u64)st.mtime_sec : 0;
-            children[child_count].flags = is_dir ? TM_NODE_DIR
-                : (is_symlink ? TM_NODE_SYMLINK
-                              : (st.is_executable ? TM_NODE_EXECUTABLE : 0));
-            child_count++;
+            if (!st.is_file && !st.is_dir) continue;
+            if (!i && st.is_file && cstr_eq(name, ".fastc-repetition.tsv")) continue;
+            u32 len = (u32)cstr_len(name);
+            if (!scan_grow(s, &nodes, &names, len + 1)) {
+                scan_error(s, i);
+                full = 1;
+                break;
+            }
+            FileIndexNode *n = &s->nodes[s->pub.node_count++];
+            MemoryZeroStruct(n);
+            n->parent = i;
+            n->first_child = NO_NODE;
+            n->name_off = s->pub.names_used;
+            n->name_len = (u16)len;
+            MemoryCopy(s->names + n->name_off, name, len + 1);
+            s->pub.names_used += len + 1;
+            n->mtime_sec = st.mtime_sec > 0 ? (u64)st.mtime_sec : 0;
+            if (st.is_dir) {
+                n->flags = TM_NODE_DIR;
+            } else {
+                n->flags = st.is_executable ? TM_NODE_EXECUTABLE : 0;
+                n->bytes = st.size;
+                n->file_count = 1;
+            }
         }
         os_dir_close(dir);
-        if (job_cancelled(job)) break;
-
-        for (u32 ci = 1; ci < child_count; ++ci) {
-            ScanChild key = children[ci];
-            u32 j = ci;
-            i32 key_dir = (key.flags & TM_NODE_DIR) != 0;
-            while (j > 0) {
-                i32 prev_dir = (children[j - 1].flags & TM_NODE_DIR) != 0;
-                i32 after = (key_dir != prev_dir) ? (key_dir > prev_dir)
-                                                  : (cstr_cmp(key.name, children[j - 1].name) < 0);
-                if (!after) break;
-                children[j] = children[j - 1];
-                j--;
-            }
-            children[j] = key;
-        }
-
-        for (u32 ci = 0; ci < child_count; ++ci) {
-            if (job_cancelled(job)) break;
-            u32 before = job->node_count;
-            scan_add_node(job, node, children[ci].name,
-                          (u32)cstr_len(children[ci].name), children[ci].bytes,
-                          children[ci].mtime_sec, children[ci].flags);
-            if (job->node_count == before) {
-                if (job->flags & TM_INDEX_FLAG_TRUNCATED) break;
-                continue;
-            }
-            u32 child = before;
-            if (children[ci].flags & TM_NODE_DIR) {
-                if (tail < job->node_cap) {
-                    queue[tail++] = child;
-                } else {
-                    job->nodes[child].flags |= TM_NODE_TRUNCATED;
-                    job->flags |= TM_INDEX_FLAG_TRUNCATED;
-                }
-            }
+        if (first == s->pub.node_count) continue;
+        scan_sort(s->nodes + first, s->pub.node_count - first, s->names, req);
+        if (job_cancelled(req)) break;
+        s->nodes[i].first_child = first;
+        for (u32 j = first; j < s->pub.node_count; j++) {
+            s->nodes[j].next_sibling = j + 1 < s->pub.node_count ? j + 1 : NO_NODE;
         }
     }
-
-    os_mem_free(queue);
-    os_mem_free(children);
-    if (job_cancelled(job)) return;
-
-    for (u32 i = job->node_count; i > 1; --i) {
-        u32 idx = i - 1;
-        FileIndexNode *n = &job->nodes[idx];
-        if (n->parent == 0xffffffffu || n->parent >= job->node_count) continue;
-        FileIndexNode *p = &job->nodes[n->parent];
-        if (p->bytes > 0xffffffffffffffffULL - n->bytes) p->bytes = 0xffffffffffffffffULL;
-        else p->bytes += n->bytes;
-        u32 nf = n->file_count;
-        u32 nd = n->dir_count + ((n->flags & TM_NODE_DIR) ? 1u : 0u);
-        if (p->file_count > 0xffffffffu - nf) p->file_count = 0xffffffffu;
-        else p->file_count += nf;
-        if (p->dir_count > 0xffffffffu - nd) p->dir_count = 0xffffffffu;
-        else p->dir_count += nd;
+    for (u32 i = s->pub.node_count; i > 1 && !job_cancelled(req); i--) {
+        FileIndexNode *n = &s->nodes[i - 1];
+        scan_add_totals(&s->nodes[n->parent], n);
     }
-    job->flags |= TM_INDEX_FLAG_COMPLETE;
+    s->pub.total_bytes = s->nodes[0].bytes;
+    return s;
 }
 
-static SnapBuf *scan_job_materialize(const ScanJob *job) {
-    SnapBuf *out = (SnapBuf *)os_mem_calloc(1, sizeof(SnapBuf));
-    if (!out) return NULL;
-    out->nodes = (FileIndexNode *)os_mem_alloc(sizeof(FileIndexNode) * (job->node_count ? job->node_count : 1));
-    out->names = (char *)os_mem_alloc(job->names_used ? job->names_used : 1);
-    if (!out->nodes || !out->names) {
-        snap_free(out);
+static const char group_name[] = "Other files";
+
+typedef struct {
+    SnapBuf *src;
+    SnapBuf *dst;
+    u32 *source;
+} Projection;
+
+static u32 project_node(Projection *p, u32 parent, u32 src) {
+    SnapBuf *s = p->dst;
+    u32 id = s->pub.node_count++;
+    p->source[id] = src;
+    FileIndexNode *n = &s->nodes[id];
+    if (src == NO_NODE) {
+        n->flags = TM_NODE_GROUP;
+        n->name_off = 1;
+        n->name_len = sizeof(group_name) - 1;
+        s->pub.flags |= TM_INDEX_FLAG_SUMMARIZED;
+    } else {
+        *n = p->src->nodes[src];
+        MemoryCopy(s->names + s->pub.names_used, p->src->names + n->name_off, n->name_len + 1);
+        n->name_off = s->pub.names_used;
+        s->pub.names_used += n->name_len + 1;
+    }
+    n->parent = parent;
+    n->first_child = NO_NODE;
+    n->next_sibling = NO_NODE;
+    return id;
+}
+
+/* Expand a directory only when every immediate directory and at least a
+ * group for its files fit. Otherwise retain the real directory and totals.
+ * A pre-published focus child is linked once, even for huge ancestor fanout. */
+static void project_children(Projection *p, u32 parent, u32 kept) {
+    FileIndexNode *nodes = p->src->nodes;
+    SnapBuf *s = p->dst;
+    u32 first = nodes[p->source[parent]].first_child;
+    u32 skip = kept == NO_NODE ? NO_NODE : p->source[kept];
+    u32 slots = TM_INDEX_MAX_NODES - s->pub.node_count;
+    u32 bytes = TM_INDEX_NAMES_MAX - s->pub.names_used;
+    u32 i = first;
+    for (; i != NO_NODE; i = nodes[i].next_sibling) {
+        if (i == skip) continue;
+        u32 need = (u32)nodes[i].name_len + 1;
+        i32 dir = nodes[i].flags & TM_NODE_DIR;
+        if (!slots || (dir && need > bytes)) {
+            s->nodes[parent].flags |= TM_NODE_SUMMARY;
+            s->pub.flags |= TM_INDEX_FLAG_SUMMARIZED;
+            return;
+        }
+        if (!dir) break;
+        slots--;
+        bytes -= need;
+    }
+    u32 *link = &s->nodes[parent].first_child;
+    for (i = first; i != NO_NODE; i = nodes[i].next_sibling) {
+        u32 child;
+        if (i == skip) {
+            child = kept;
+        } else if (nodes[i].flags & TM_NODE_DIR) {
+            child = project_node(p, parent, i);
+        } else {
+            u32 need = (u32)nodes[i].name_len + 1;
+            if (need > bytes || (slots == 1 && nodes[i].next_sibling != NO_NODE)) {
+                child = project_node(p, parent, NO_NODE);
+                *link = child;
+                for (; i != NO_NODE; i = nodes[i].next_sibling) {
+                    scan_add_totals(&s->nodes[child], &nodes[i]);
+                }
+                return;
+            }
+            slots--;
+            bytes -= need;
+            child = project_node(p, parent, i);
+        }
+        *link = child;
+        link = &s->nodes[child].next_sibling;
+    }
+    *link = NO_NODE;
+}
+
+static SnapBuf *scan_project(SnapBuf *src, const ScanRequest *req) {
+    SnapBuf *s = idx_alloc_snap(TM_INDEX_MAX_NODES, TM_INDEX_NAMES_MAX);
+    if (!s) return NULL;
+    Projection p = {src, s, os_mem_alloc(sizeof(u32) * TM_INDEX_MAX_NODES)};
+    if (!p.source) {
+        snap_free(s);
         return NULL;
     }
-    MemoryCopy(out->nodes, job->nodes, sizeof(FileIndexNode) * job->node_count);
-    MemoryCopy(out->names, job->names, job->names_used);
-    out->pub.nodes = out->nodes;
-    out->pub.names = out->names;
-    out->pub.flags = job->flags;
-    out->pub.node_count = job->node_count;
-    out->pub.names_used = job->names_used;
-    out->pub.total_bytes = job->nodes[0].bytes;
-    out->pub.scan_ms = (os_now_ns() - job->start_ns) / 1000000ULL;
-    cstr_fmt(out->pub.root, sizeof(out->pub.root), "%s", job->root);
-    return out;
+    idx_empty_root(s, req->root, src->pub.flags);
+    s->nodes[0] = src->nodes[0];
+    s->nodes[0].first_child = NO_NODE;
+    s->pub.total_bytes = src->pub.total_bytes;
+    MemoryCopy(s->names + 1, group_name, sizeof(group_name));
+    s->pub.names_used += sizeof(group_name);
+    p.source[0] = 0;
+
+    u32 chain[TM_INDEX_DEPTH_MAX + 1];
+    u32 depth = 0;
+    u32 focus = 0;
+    if (fs_index_lookup(&src->pub, req->focus, &focus)) {
+        if (!(src->nodes[focus].flags & TM_NODE_DIR)) focus = src->nodes[focus].parent;
+        while (focus && depth < ArrayCount(chain)) {
+            chain[depth++] = focus;
+            focus = src->nodes[focus].parent;
+        }
+    }
+    for (u32 i = 0; i < depth; i++) {
+        s->nodes[i].first_child = project_node(&p, i, chain[depth - i - 1]);
+    }
+    /* Drain the focused subtree first, then backfill surrounding context. */
+    u32 head = depth;
+    for (u32 level = depth + 1; level && !job_cancelled(req); level--) {
+        if (level <= depth) project_children(&p, level - 1, level);
+        while (head < s->pub.node_count && !job_cancelled(req)) {
+            if (s->nodes[head].flags & TM_NODE_DIR) project_children(&p, head, NO_NODE);
+            head++;
+        }
+    }
+    os_mem_free(p.source);
+    return s;
 }
 
-static void scan_thread_entry(void *arg) {
-    ScanJob *job = (ScanJob *)arg;
-    if (!job) return;
-    u64 token = job->token;
-    scan_job_run(job);
-    SnapBuf *out = NULL;
-    if (!job_cancelled(job)) out = scan_job_materialize(job);
-    os_mem_free(job->nodes);
-    os_mem_free(job->names);
-    os_mem_free(job);
+static SnapBuf *scan_run(const ScanRequest *req) {
+    u64 start = os_now_ns();
+    SnapBuf *s = scan_tree(req);
+    if (s && !job_cancelled(req) && (s->pub.node_count > TM_INDEX_MAX_NODES ||
+                                     s->pub.names_used > TM_INDEX_NAMES_MAX)) {
+        SnapBuf *out = scan_project(s, req);
+        snap_free(s);
+        s = out;
+    }
+    if (s) s->pub.scan_ms = (os_now_ns() - start) / 1000000ULL;
+    return s;
+}
 
-    i32 published = 0;
-    if (out) idx_publish_if_token(out, token, &published);
-    if (!published) return;
-
-    char root_copy[TM_INDEX_ROOT_MAX];
-    root_copy[0] = '\0';
-    i32 rescan = 0;
+static void scan_worker(const void *request, void *ctx) {
+    (void)ctx;
+    const ScanRequest *req = request;
+    if (job_cancelled(req)) return;
+    SnapBuf *out = scan_run(req);
     idx_lock();
-    if (__atomic_load_n(&g_idx.token, __ATOMIC_RELAXED) == token) {
-        g_idx.scan_active = 0;
-        rescan = g_idx.rescan_pending;
-        g_idx.rescan_pending = 0;
-        if (rescan) cstr_fmt(root_copy, sizeof(root_copy), "%s", g_idx.root);
+    if (job_cancelled(req)) {
+        snap_free(out);
+    } else {
+        if (!out) {
+            out = idx_alloc_snap(1, 2);
+            if (out) idx_empty_root(out, req->root, TM_INDEX_FLAG_COMPLETE |
+                                    TM_INDEX_FLAG_ERROR | TM_INDEX_FLAG_TRUNCATED);
+        }
+        idx_swap_locked(out);
     }
     idx_unlock();
-    if (rescan && root_copy[0]) idx_start_scan(root_copy);
 }
 
-static void idx_start_scan(const char *root) {
-    ScanJob *job = (ScanJob *)os_mem_calloc(1, sizeof(ScanJob));
-    if (!job) return;
-    idx_lock();
-    if (!g_idx_ready) {
-        idx_unlock();
-        os_mem_free(job);
-        return;
-    }
-    u64 token = __atomic_load_n(&g_idx.token, __ATOMIC_RELAXED) + 1u;
-    __atomic_store_n(&g_idx.token, token, __ATOMIC_RELAXED);
-    job->token = token;
-    cstr_fmt(job->root, sizeof(job->root), "%s", root);
-    job->node_cap = TM_INDEX_MAX_NODES;
-    job->names_cap = TM_INDEX_NAMES_MAX;
-    g_idx.scan_active = 1;
+/* Rescans queue one follow-up without invalidating work in progress. Only
+ * root/focus changes supersede a running scan, avoiding watcher starvation. */
+static void idx_submit_locked(i32 supersede) {
+    if (!g_idx.worker || !g_idx.root[0]) return;
+    if (supersede) __atomic_add_fetch(&g_idx.token, 1, __ATOMIC_RELAXED);
+    ScanRequest req = {0};
+    req.token = __atomic_load_n(&g_idx.token, __ATOMIC_RELAXED);
+    cstr_fmt(req.root, sizeof(req.root), "%s", g_idx.root);
+    cstr_fmt(req.focus, sizeof(req.focus), "%s", g_idx.focus);
+    os_worker_submit(g_idx.worker, &req);
     g_idx.dirty = 1;
-    idx_unlock();
-
-    job->nodes = (FileIndexNode *)os_mem_calloc(job->node_cap, sizeof(FileIndexNode));
-    job->names = (char *)os_mem_calloc(1, job->names_cap);
-    if (!job->nodes || !job->names) {
-        os_mem_free(job->nodes);
-        os_mem_free(job->names);
-        os_mem_free(job);
-        idx_lock();
-        g_idx.scan_active = 0;
-        g_idx.dirty = 1;
-        idx_unlock();
-        return;
-    }
-    if (!os_thread_spawn_detached(scan_thread_entry, job)) {
-        os_mem_free(job->nodes);
-        os_mem_free(job->names);
-        os_mem_free(job);
-        idx_lock();
-        g_idx.scan_active = 0;
-        g_idx.dirty = 1;
-        idx_unlock();
-    }
 }
 
 static i32 idx_set_root(const char *root) {
-    if (!g_idx_ready || !root || !root[0]) return 0;
+    if (!idx_mutex() || !root || !root[0] || cstr_len(root) >= TM_INDEX_PATH_MAX) return 0;
+    idx_lock();
+    u64 epoch = g_idx.epoch;
+    i32 ready = g_idx.worker != NULL;
+    idx_unlock();
+    if (!ready) return 0;
     char resolved[TM_INDEX_PATH_MAX];
     char cwd[TM_INDEX_PATH_MAX];
     char combined[TM_INDEX_PATH_MAX];
@@ -484,72 +481,69 @@ static i32 idx_set_root(const char *root) {
     if (!os_stat(resolved, &st) || !st.is_dir) return 0;
     if (cstr_len(resolved) >= TM_INDEX_ROOT_MAX) return 0;
 
-    char old_root[TM_INDEX_ROOT_MAX];
-    i32 same = 0;
-    i32 active = 0;
-    old_root[0] = '\0';
     idx_lock();
-    cstr_fmt(old_root, sizeof(old_root), "%s", g_idx.root);
-    same = g_idx.root_valid && cstr_eq(old_root, resolved);
-    active = g_idx.scan_active;
-    if (!same) {
-        cstr_fmt(g_idx.root, sizeof(g_idx.root), "%s", resolved);
-        g_idx.root_valid = 1;
-        g_idx.rescan_pending = 0;
-    }
-    if (same && active) {
-        g_idx.rescan_pending = 1;
+    if (!g_idx.worker || epoch != g_idx.epoch) {
         idx_unlock();
-        return 1;
+        return 0;
     }
+    i32 changed = !cstr_eq(g_idx.root, resolved);
+    if (changed) {
+        SnapBuf *s = idx_alloc_snap(1, 2);
+        if (!s) {
+            idx_unlock();
+            return 0;
+        }
+        idx_empty_root(s, resolved, TM_INDEX_FLAG_SCANNING);
+        cstr_fmt(g_idx.root, sizeof(g_idx.root), "%s", resolved);
+        g_idx.focus[0] = 0;
+        idx_swap_locked(s);
+    }
+    idx_submit_locked(changed);
     idx_unlock();
-
-    if (!same) idx_publish_empty(resolved, TM_INDEX_FLAG_SCANNING);
-    idx_start_scan(resolved);
     return 1;
 }
 
 static void idx_request_rescan(void) {
-    if (!g_idx_ready) return;
-    char root_copy[TM_INDEX_ROOT_MAX];
-    i32 active = 0;
+    if (!idx_mutex()) return;
     idx_lock();
-    if (!g_idx.root_valid) {
-        idx_unlock();
-        return;
-    }
-    cstr_fmt(root_copy, sizeof(root_copy), "%s", g_idx.root);
-    active = g_idx.scan_active;
-    if (active) {
-        g_idx.rescan_pending = 1;
-        idx_unlock();
-        return;
+    idx_submit_locked(0);
+    idx_unlock();
+}
+
+static void idx_focus(const char *relpath) {
+    if (!idx_mutex()) return;
+    if (!relpath) relpath = "";
+    if (cstr_len(relpath) >= TM_INDEX_PATH_MAX) return;
+    idx_lock();
+    if (g_idx.worker && g_idx.root[0] && !cstr_eq(relpath, g_idx.focus)) {
+        cstr_fmt(g_idx.focus, sizeof(g_idx.focus), "%s", relpath);
+        if (!g_idx.current || (g_idx.current->pub.flags & TM_INDEX_FLAG_SUMMARIZED) ||
+            os_worker_busy(g_idx.worker)) idx_submit_locked(1);
     }
     idx_unlock();
-    idx_start_scan(root_copy);
 }
 
 static u64 idx_generation(void) {
     u64 gen = 0;
-    if (!g_idx_ready) return 0;
+    if (!idx_mutex()) return 0;
     idx_lock();
-    gen = g_idx.generation;
+    if (g_idx.worker) gen = g_idx.generation;
     idx_unlock();
     return gen;
 }
 
 static i32 idx_busy(void) {
     i32 busy = 0;
-    if (!g_idx_ready) return 0;
+    if (!idx_mutex()) return 0;
     idx_lock();
-    busy = g_idx.scan_active;
+    busy = g_idx.worker && os_worker_busy(g_idx.worker);
     idx_unlock();
     return busy;
 }
 
 static i32 idx_needs_redraw(void) {
     i32 dirty = 0;
-    if (!g_idx_ready) return 0;
+    if (!idx_mutex()) return 0;
     idx_lock();
     dirty = g_idx.dirty;
     g_idx.dirty = 0;
@@ -558,21 +552,24 @@ static i32 idx_needs_redraw(void) {
 }
 
 static i32 idx_wait_generation(u64 since, u32 timeout_ms) {
-    if (!g_idx_ready) return 0;
+    if (!idx_mutex()) return 0;
     i64 deadline = os_now_ms() + (i64)timeout_ms;
     idx_lock();
-    while (g_idx.generation <= since) {
+    u64 epoch = g_idx.epoch;
+    while (g_idx.worker && epoch == g_idx.epoch && g_idx.generation <= since) {
         i64 remain = deadline - os_now_ms();
         if (remain <= 0 || !g_idx.cond) break;
-        os_cond_wait_ms(g_idx.cond, g_idx.mu, (u32)remain);
+        os_cond_wait_ms(g_idx.cond, idx_mutex(), (u32)remain);
     }
-    i32 ok = g_idx.generation > since;
+    i32 ok = g_idx.worker && epoch == g_idx.epoch && g_idx.generation > since;
     idx_unlock();
     return ok;
 }
 
 static u32 idx_node_path(const FileIndexSnapshot *snap, u32 node, char *out, u32 cap) {
     if (!snap || !out || cap == 0 || node >= snap->node_count) return 0;
+    out[0] = 0;
+    if (snap->nodes[node].flags & TM_NODE_GROUP) return 0;
     u32 stack[TM_INDEX_DEPTH_MAX + 2];
     u32 len = 0;
     u32 cur = node;
@@ -581,6 +578,7 @@ static u32 idx_node_path(const FileIndexSnapshot *snap, u32 node, char *out, u32
         stack[len++] = cur;
         cur = snap->nodes[cur].parent;
     }
+    if (cur != 0) return 0;
     StrBuf sb = sb_from_buf(out, cap);
     for (u32 i = len; i > 0; --i) {
         const FileIndexNode *n = &snap->nodes[stack[i - 1]];
@@ -614,6 +612,7 @@ static FileIndexAPI g_file_index_api = {
     .wait_generation = idx_wait_generation,
     .node_path = idx_node_path,
     .lookup = idx_lookup_api,
+    .focus = idx_focus,
 };
 
 const FileIndexAPI *fs_index_api(void) {
@@ -622,42 +621,48 @@ const FileIndexAPI *fs_index_api(void) {
 
 void fs_index_init(const char *app_name) {
     (void)app_name;
-    if (g_idx_ready) return;
-    MemoryZeroStruct(&g_idx);
-    g_idx.mu = os_mutex_create();
-    g_idx.cond = os_cond_create();
-    if (!g_idx.mu || !g_idx.cond) {
-        if (g_idx.mu) os_mutex_destroy(g_idx.mu);
-        if (g_idx.cond) os_cond_destroy(g_idx.cond);
-        g_idx.mu = NULL;
-        g_idx.cond = NULL;
-        return;
+    if (!idx_mutex()) {
+        OsMutex *mu = os_mutex_create();
+        if (!mu) return;
+        OsMutex *expected = NULL;
+        if (!__atomic_compare_exchange_n(&g_idx_mu, &expected, mu, 0,
+                                         __ATOMIC_RELEASE, __ATOMIC_RELAXED)) os_mutex_destroy(mu);
     }
-    g_idx_ready = 1;
-    idx_publish_empty("", TM_INDEX_FLAG_COMPLETE);
-}
-
-void fs_index_shutdown(void) {
-    if (!g_idx_ready) return;
     idx_lock();
-    u64 token = __atomic_load_n(&g_idx.token, __ATOMIC_RELAXED) + 1u;
-    __atomic_store_n(&g_idx.token, token, __ATOMIC_RELAXED);
-    g_idx.root_valid = 0;
-    SnapBuf *cur = g_idx.current;
-    g_idx.current = NULL;
-    if (cur) {
-        cur->current = 0;
-        if (cur->refs == 0) {
-            snap_free(cur);
-            cur = NULL;
+    if (!g_idx.cond) g_idx.cond = os_cond_create();
+    while (g_idx.stopping) os_cond_wait(g_idx.cond, idx_mutex());
+    if (g_idx.cond && !g_idx.worker) {
+        g_idx.worker = os_worker_create("File Index", sizeof(ScanRequest), scan_worker, NULL);
+        if (g_idx.worker) {
+            SnapBuf *s = idx_alloc_snap(1, 2);
+            if (s) idx_empty_root(s, "", TM_INDEX_FLAG_COMPLETE);
+            idx_swap_locked(s);
         }
     }
     idx_unlock();
-    if (g_idx.mu) os_mutex_destroy(g_idx.mu);
-    if (g_idx.cond) os_cond_destroy(g_idx.cond);
-    g_idx.mu = NULL;
-    g_idx.cond = NULL;
-    g_idx_ready = 0;
+}
+
+void fs_index_shutdown(void) {
+    if (!idx_mutex()) return;
+    idx_lock();
+    while (g_idx.stopping) os_cond_wait(g_idx.cond, idx_mutex());
+    OsAsyncWorker *worker = g_idx.worker;
+    if (worker) {
+        g_idx.stopping = 1;
+        g_idx.worker = NULL;
+        g_idx.epoch++;
+        __atomic_add_fetch(&g_idx.token, 1, __ATOMIC_RELAXED);
+        g_idx.root[0] = 0;
+        g_idx.focus[0] = 0;
+        g_idx.publish_count = 0;
+        idx_swap_locked(NULL);
+        idx_unlock();
+        os_worker_destroy(worker);
+        idx_lock();
+        g_idx.stopping = 0;
+        os_cond_broadcast(g_idx.cond);
+    }
+    idx_unlock();
 }
 
 i32 fs_index_lookup(const FileIndexSnapshot *snap, const char *relpath, u32 *out_node) {
@@ -681,7 +686,7 @@ i32 fs_index_lookup(const FileIndexSnapshot *snap, const char *relpath, u32 *out
             u32 guard = 0;
             while (child != 0xffffffffu && child < snap->node_count && guard++ < snap->node_count) {
                 const FileIndexNode *n = &snap->nodes[child];
-                if ((usize)n->name_len == len &&
+                if (!(n->flags & TM_NODE_GROUP) && (usize)n->name_len == len &&
                     MemoryMatch(snap->names + n->name_off, p, len)) {
                     cur = child;
                     found = 1;
@@ -714,9 +719,9 @@ u32 fs_index_node_name(const FileIndexSnapshot *snap, u32 node, char *out, u32 c
 }
 
 const char *fs_index_current_root(void) {
-    static char root_copy[TM_INDEX_ROOT_MAX];
+    static __thread char root_copy[TM_INDEX_ROOT_MAX];
     root_copy[0] = '\0';
-    if (!g_idx_ready) return root_copy;
+    if (!idx_mutex()) return root_copy;
     idx_lock();
     cstr_fmt(root_copy, sizeof(root_copy), "%s", g_idx.root);
     idx_unlock();
@@ -725,7 +730,7 @@ const char *fs_index_current_root(void) {
 
 i64 fs_index_publish_count(void) {
     i64 count = 0;
-    if (!g_idx_ready) return 0;
+    if (!idx_mutex()) return 0;
     idx_lock();
     count = (i64)g_idx.publish_count;
     idx_unlock();

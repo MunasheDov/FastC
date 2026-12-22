@@ -9,22 +9,17 @@
 
 static TreemapServices g_services;
 static i32 g_services_ready;
-static char g_watch_root[TM_INDEX_ROOT_MAX];
-static OsFileStamp g_watch_stamp;
-static i64 g_watch_check_ms;
-static i32 g_watch_valid;
-static OsDirWatch *g_watch;
-static u64 g_watch_built_gen;
-static i32 g_watch_attempted;
-static char g_watch_attached_root[TM_INDEX_ROOT_MAX];
-static u32 g_watch_prev_dirs;
-static i32 g_watch_partial;
-static u32 g_watch_poll_cursor;
-static i64 g_watch_poll_ms;
+static OsThread *g_watch_thread;
+static i32 g_watch_stop;
 static char g_default_root[OS_PATH_MAX];
 static i32 g_default_root_ready;
 
 enum {
+    TM_WATCH_TICK_MS = 50,
+    TM_WATCH_QUIET_MS = 150,
+    TM_WATCH_MAX_DELAY_MS = 1000,
+    TM_WATCH_RETRY_MS = 5000,
+    TM_WATCH_VERIFY_MS = 30000,
     TM_WATCH_DIR_MAX = 8192,
     TM_WATCH_POLL_MS = 300,
     TM_WATCH_POLL_NODES = 512,
@@ -336,107 +331,166 @@ static i32 svc_watch_path(const FileIndexSnapshot *snap, u32 node, char *out, u3
     return 1;
 }
 
-static void svc_watch_close(void) {
-    if (g_watch) {
-        os_dir_watch_close(g_watch);
-        g_watch = NULL;
-    }
-    g_watch_built_gen = 0;
-    g_watch_attempted = 0;
-    g_watch_attached_root[0] = '\0';
-    g_watch_prev_dirs = 0;
-    g_watch_partial = 0;
-    g_watch_poll_cursor = 0;
-    g_watch_poll_ms = 0;
+/* Owned entirely by the watcher thread. No snapshot survives a tick. */
+typedef struct {
+    char root[TM_INDEX_ROOT_MAX];
+    OsStat stat;
+    OsDirWatch *handle;
+    u64 generation;
+    u64 coverage;
+    u32 cursor;
+    b32 partial;
+    b32 retry_registration;
+    i64 retry_ms;
+    i64 poll_ms;
+    i64 verify_ms;
+    i64 quiet_ms;
+    i64 deadline_ms;
+} TmWatch;
+
+static void svc_watch_close(TmWatch *w) {
+    if (w->handle) os_dir_watch_close(w->handle);
+    w->handle = NULL;
+    w->generation = 0;
+    w->coverage = 0;
+    w->retry_ms = 0;
 }
 
-/* Keeps the watcher attached to the current root across rescans; only
- * registers directories from the latest snapshot. Returns 1 when the watched
- * directory set changed, so the caller re-verifies with one more scan. */
-static i32 svc_watch_ensure(const FileIndexSnapshot *snap) {
-    if (!snap) return 0;
-    i32 need_verify = 0;
-    u32 dirs_total = snap->node_count ? snap->nodes[0].dir_count : 0;
-    if (!g_watch_attempted || !cstr_eq(g_watch_attached_root, snap->root)) {
-        svc_watch_close();
-        g_watch_attempted = 1;
-        cstr_fmt(g_watch_attached_root, sizeof(g_watch_attached_root), "%s", snap->root);
-        if (snap->root[0]) g_watch = os_dir_watch_open(snap->root);
-        g_watch_prev_dirs = dirs_total;
-        if (snap->node_count > 1) need_verify = 1;
-    } else if (g_watch_built_gen == snap->generation) {
-        return 0;
-    } else {
-        if (dirs_total > g_watch_prev_dirs) need_verify = 1;
-        g_watch_prev_dirs = dirs_total;
-    }
-    g_watch_built_gen = snap->generation;
-    if (!snap->root[0] || !g_watch) {
-        g_watch_partial = 1;
-        return need_verify;
-    }
-    g_watch_partial = 0;
+#ifndef _WIN32
+/* Hash registered paths, not counts or node indices: a rename, replacement
+ * or a different subset fitting the budget also needs a post-attach scan. */
+static b32 svc_watch_register(TmWatch *w, const FileIndexSnapshot *snap, i64 now) {
+    u64 coverage = FNV1A_64_OFFSET;
     u32 dirs = 0;
+    w->retry_registration = 0;
+    b32 partial = (snap->flags & (TM_INDEX_FLAG_TRUNCATED | TM_INDEX_FLAG_SUMMARIZED)) != 0;
     for (u32 i = 1; i < snap->node_count; ++i) {
         const FileIndexNode *n = &snap->nodes[i];
-        if (!(n->flags & TM_NODE_DIR) || (n->flags & TM_NODE_SYMLINK)) continue;
-        if (dirs >= TM_WATCH_DIR_MAX) {
-            g_watch_partial = 1;
+        if (!(n->flags & TM_NODE_DIR) || (n->flags & (TM_NODE_SYMLINK | TM_NODE_GROUP))) continue;
+        if (__atomic_load_n(&g_watch_stop, __ATOMIC_RELAXED)) return 0;
+        if (dirs++ >= TM_WATCH_DIR_MAX) {
+            partial = 1;
             break;
         }
         char path[TM_INDEX_PATH_MAX];
-        if (!svc_watch_path(snap, i, path, sizeof(path)) || !os_dir_watch_add(g_watch, path)) {
-            g_watch_partial = 1;
-            break;
+        if (!svc_watch_path(snap, i, path, sizeof(path)) || !os_dir_watch_add(w->handle, path)) {
+            partial = 1;
+            w->retry_registration = 1;
+            continue;
         }
-        dirs++;
+        coverage = fnv1a_bytes(coverage, path, cstr_len(path) + 1);
     }
-    return need_verify;
+    b32 changed = w->coverage != coverage;
+    w->coverage = coverage;
+    w->generation = snap->generation;
+    w->partial = partial;
+    w->retry_ms = now + TM_WATCH_RETRY_MS;
+    return changed;
 }
+#endif
 
-static i32 svc_watch_fallback_poll(const FileIndexSnapshot *snap, i64 now) {
-    if (!snap || snap->node_count <= 1) return 0;
-    if (now - g_watch_poll_ms < TM_WATCH_POLL_MS) return 0;
-    g_watch_poll_ms = now;
+static b32 svc_watch_fallback_poll(TmWatch *w, const FileIndexSnapshot *snap) {
     u32 total = snap->node_count;
+    if (total <= 1) return 0;
     u32 budget = TM_WATCH_POLL_NODES < total ? TM_WATCH_POLL_NODES : total;
-    i32 changed = 0;
     for (u32 step = 0; step < budget; ++step) {
-        u32 idx = g_watch_poll_cursor + step;
-        if (idx >= total) idx -= total;
-        if (idx == 0) continue;
+        if (__atomic_load_n(&g_watch_stop, __ATOMIC_RELAXED)) break;
+        if (w->cursor >= total) w->cursor = 0;
+        u32 idx = w->cursor++;
         const FileIndexNode *n = &snap->nodes[idx];
-        if (n->name_len == 0) continue;
+        if (!idx || !n->name_len || (n->flags & (TM_NODE_GROUP | TM_NODE_SYMLINK))) continue;
         char path[TM_INDEX_PATH_MAX];
         if (!svc_watch_path(snap, idx, path, sizeof(path))) continue;
         OsStat st;
-        if (!os_stat(path, &st) || !st.exists) {
-            changed = 1;
-            break;
-        }
+        if (!os_lstat(path, &st) || !st.exists || st.is_symlink) return 1;
         u64 mt = st.mtime_sec > 0 ? (u64)st.mtime_sec : 0;
-        if (mt != n->mtime_sec || (!(n->flags & TM_NODE_DIR) && st.size != n->bytes)) {
+        if (mt != n->mtime_sec || st.is_dir != !!(n->flags & TM_NODE_DIR) ||
+            (!st.is_dir && st.size != n->bytes)) return 1;
+    }
+    return 0;
+}
+
+static b32 svc_watch_tick(TmWatch *w, const FileIndexSnapshot *snap, i64 now) {
+    b32 changed = 0;
+    if (!cstr_eq(w->root, snap->root)) {
+        svc_watch_close(w);
+        MemoryZeroStruct(w);
+        cstr_fmt(w->root, sizeof(w->root), "%s", snap->root);
+        changed = 1;
+    }
+    if (!w->root[0]) return 0;
+    b32 poll = now >= w->poll_ms;
+    if (poll) {
+        w->poll_ms = now + TM_WATCH_POLL_MS;
+        OsStat st = {0};
+        if (!os_stat(w->root, &st) || !st.is_dir) st.exists = 0;
+        if (st.exists != w->stat.exists || (st.exists &&
+            (st.dev != w->stat.dev || st.ino != w->stat.ino))) {
+            svc_watch_close(w);
             changed = 1;
-            break;
+        } else if (st.exists && (st.mtime_sec != w->stat.mtime_sec ||
+                                 st.mtime_nsec != w->stat.mtime_nsec)) {
+            changed = 1;
+        }
+        w->stat = st;
+    }
+    if (!w->stat.exists) return changed;
+    if (w->handle) {
+        /* Negative means the attachment itself can no longer be trusted. */
+        i32 event = os_dir_watch_poll(w->handle);
+        if (event) changed = 1;
+        if (event < 0) svc_watch_close(w);
+    }
+    if (!w->handle && now >= w->retry_ms) {
+        w->handle = os_dir_watch_open(w->root);
+        w->retry_ms = now + TM_WATCH_RETRY_MS;
+        w->partial = !w->handle;
+        if (w->handle) changed = 1;
+    }
+#ifndef _WIN32
+    if (w->handle && (w->generation != snap->generation || (w->retry_registration && now >= w->retry_ms))) {
+        if (svc_watch_register(w, snap, now)) changed = 1;
+    }
+#endif
+    /* A bounded stat sweep cannot see every same-second edit or descendants
+     * folded into summaries. Verify periodically only for incomplete watches. */
+    if (!w->partial || changed) w->verify_ms = now + TM_WATCH_VERIFY_MS;
+    if (w->partial && poll && !(snap->flags & TM_INDEX_FLAG_SCANNING) && !fs_index_api()->busy()) {
+        if (now >= w->verify_ms || svc_watch_fallback_poll(w, snap)) {
+            w->verify_ms = now + TM_WATCH_VERIFY_MS;
+            changed = 1;
         }
     }
-    u32 next = g_watch_poll_cursor + budget;
-    if (next >= total) next -= total;
-    g_watch_poll_cursor = next;
     return changed;
 }
 
-static void svc_watch_refresh(void) {
-    g_watch_valid = 0;
-    svc_watch_close();
-    const char *root = fs_index_current_root();
-    if (!root || !root[0]) {
-        g_watch_root[0] = '\0';
-        return;
+static void svc_watch_thread(void *arg) {
+    (void)arg;
+    TmWatch w = {0};
+    const FileIndexAPI *idx = fs_index_api();
+    while (!__atomic_load_n(&g_watch_stop, __ATOMIC_RELAXED)) {
+        const FileIndexSnapshot *snap = idx->acquire();
+        if (snap) {
+            b32 changed = svc_watch_tick(&w, snap, os_now_ms());
+            u64 generation = snap->generation;
+            idx->release(snap);
+            if (__atomic_load_n(&g_watch_stop, __ATOMIC_RELAXED)) break;
+            i64 now = os_now_ms();
+            if (changed) {
+                if (!w.deadline_ms) w.deadline_ms = now + TM_WATCH_MAX_DELAY_MS;
+                w.quiet_ms = now + TM_WATCH_QUIET_MS;
+            }
+            /* Never discard a change because a scan is active. Bound the
+             * debounce delay during sustained writes and keep the last edge. */
+            if (w.deadline_ms && (now >= w.quiet_ms || now >= w.deadline_ms) &&
+                !idx->busy() && idx->generation() == generation) {
+                idx->request_rescan();
+                w.deadline_ms = 0;
+            }
+        }
+        os_sleep_ms(TM_WATCH_TICK_MS);
     }
-    cstr_fmt(g_watch_root, sizeof(g_watch_root), "%s", root);
-    if (os_file_stamp(root, &g_watch_stamp)) g_watch_valid = 1;
-    g_watch_check_ms = os_now_ms();
+    svc_watch_close(&w);
 }
 
 static i32 svc_set_root(const char *root) {
@@ -445,7 +499,6 @@ static i32 svc_set_root(const char *root) {
     const char *resolved = fs_index_current_root();
     file_ops_set_root(resolved);
     preview_set_root(resolved);
-    svc_watch_refresh();
     return 1;
 }
 
@@ -492,31 +545,6 @@ static i32 svc_needs_redraw(void) {
     if (g_browse_has_view && g_browse_rev != g_browse_consumed_rev) dirty = 1;
     if (g_pick_state != 0) dirty = 1;
     svc_dialog_unlock();
-    i64 now = os_now_ms();
-    if (g_watch_valid && now - g_watch_check_ms >= 300) {
-        g_watch_check_ms = now;
-        OsFileStamp stamp;
-        if (os_file_stamp(g_watch_root, &stamp) && !os_file_stamp_eq(stamp, g_watch_stamp)) {
-            g_watch_stamp = stamp;
-            if (!fs_index_api()->busy()) {
-                fs_index_api()->request_rescan();
-                dirty = 1;
-            }
-        }
-    }
-    const FileIndexAPI *idx = fs_index_api();
-    const FileIndexSnapshot *snap = idx->acquire();
-    if (snap) {
-        i32 changed = 0;
-        if (svc_watch_ensure(snap)) changed = 1;
-        if (g_watch && os_dir_watch_poll(g_watch) > 0) changed = 1;
-        if (g_watch_partial && svc_watch_fallback_poll(snap, now)) changed = 1;
-        idx->release(snap);
-        if (changed) {
-            idx->request_rescan();
-            dirty = 1;
-        }
-    }
     return dirty;
 }
 
@@ -535,16 +563,8 @@ void treemap_services_init(const char *app_name, i32 headless, i32 stdio_mode,
     MemoryZeroStruct(&g_services);
     app_store_init(app_name);
     fs_index_init(app_name);
-    g_watch_valid = 0;
-    g_watch_root[0] = '\0';
-    g_watch = NULL;
-    g_watch_built_gen = 0;
-    g_watch_attempted = 0;
-    g_watch_attached_root[0] = '\0';
-    g_watch_prev_dirs = 0;
-    g_watch_partial = 0;
-    g_watch_poll_cursor = 0;
-    g_watch_poll_ms = 0;
+    __atomic_store_n(&g_watch_stop, 0, __ATOMIC_RELAXED);
+    g_watch_thread = os_thread_spawn(svc_watch_thread, NULL);
     file_ops_init(app_name);
     line_count_init();
     preview_init();
@@ -608,7 +628,9 @@ void treemap_services_shutdown(void) {
     preview_shutdown();
     file_ops_shutdown();
     line_count_shutdown();
-    svc_watch_close();
+    __atomic_store_n(&g_watch_stop, 1, __ATOMIC_RELAXED);
+    if (g_watch_thread) os_thread_join(g_watch_thread);
+    g_watch_thread = NULL;
     fs_index_shutdown();
     app_store_shutdown();
     MemoryZeroStruct(&g_services);

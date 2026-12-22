@@ -1011,8 +1011,20 @@ void os_dir_close(OsDir *dir) {
 
 struct OsDirWatch {
     HANDLE handle;
-    i32 broken;
+    wchar_t root[OS_PATH_MAX];
+    BY_HANDLE_FILE_INFORMATION identity;
+    i64 check_ms;
 };
+
+/* Change notifications follow a handle, not a replacement at the same path. */
+static b32 win_watch_identity(const wchar_t *path, BY_HANDLE_FILE_INFORMATION *out) {
+    HANDLE h = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    b32 ok = GetFileInformationByHandle(h, out) != 0;
+    CloseHandle(h);
+    return ok;
+}
 
 OsDirWatch *os_dir_watch_open(const char *root) {
     if (!root || !root[0]) return NULL;
@@ -1021,6 +1033,8 @@ OsDirWatch *os_dir_watch_open(const char *root) {
     DWORD flags = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
                   FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE |
                   FILE_NOTIFY_CHANGE_CREATION | FILE_NOTIFY_CHANGE_ATTRIBUTES;
+    BY_HANDLE_FILE_INFORMATION identity;
+    if (!win_watch_identity(wroot, &identity)) return NULL;
     HANDLE h = FindFirstChangeNotificationW(wroot, TRUE, flags);
     if (h == INVALID_HANDLE_VALUE || h == NULL) return NULL;
     OsDirWatch *watch = (OsDirWatch *)os_mem_calloc(1, sizeof(*watch));
@@ -1029,6 +1043,8 @@ OsDirWatch *os_dir_watch_open(const char *root) {
         return NULL;
     }
     watch->handle = h;
+    watch->identity = identity;
+    MemoryCopy(watch->root, wroot, (win_wlen(wroot) + 1) * sizeof(*wroot));
     return watch;
 }
 
@@ -1039,9 +1055,18 @@ b32 os_dir_watch_add(OsDirWatch *watch, const char *dir_path) {
 
 i32 os_dir_watch_poll(OsDirWatch *watch) {
     if (!watch || !watch->handle) return 0;
-    if (watch->broken) return 1;
-    if (WaitForSingleObject(watch->handle, 0) != WAIT_OBJECT_0) return 0;
-    if (!FindNextChangeNotification(watch->handle)) watch->broken = 1;
+    i64 now = os_now_ms();
+    if (now - watch->check_ms >= 300) {
+        watch->check_ms = now;
+        BY_HANDLE_FILE_INFORMATION id;
+        if (!win_watch_identity(watch->root, &id) ||
+            id.dwVolumeSerialNumber != watch->identity.dwVolumeSerialNumber ||
+            id.nFileIndexHigh != watch->identity.nFileIndexHigh ||
+            id.nFileIndexLow != watch->identity.nFileIndexLow) return -1;
+    }
+    DWORD result = WaitForSingleObject(watch->handle, 0);
+    if (result == WAIT_TIMEOUT) return 0;
+    if (result != WAIT_OBJECT_0 || !FindNextChangeNotification(watch->handle)) return -1;
     return 1;
 }
 

@@ -10,16 +10,18 @@
 enum {
     TM_INDEX_MAX_NODES = 250000,
     TM_INDEX_NAMES_MAX = 12 * 1024 * 1024,
-    TM_INDEX_DEPTH_MAX = 64,
+    TM_INDEX_DEPTH_MAX = 1024,
     TM_INDEX_ROOT_MAX = 1024,
     TM_INDEX_PATH_MAX = 4096,
-    TM_INDEX_CHILDREN_MAX = 8192,
+    TM_INDEX_CHILDREN_MAX = 8192, /* legacy hint, not a scan limit */
 };
 
 enum {
     TM_INDEX_FLAG_SCANNING  = 1u << 0,
     TM_INDEX_FLAG_TRUNCATED = 1u << 1,
     TM_INDEX_FLAG_COMPLETE  = 1u << 2,
+    TM_INDEX_FLAG_SUMMARIZED = 1u << 3, /* reduced detail, totals retained */
+    TM_INDEX_FLAG_ERROR = 1u << 4, /* incomplete scan, also TRUNCATED */
 };
 
 enum {
@@ -28,6 +30,8 @@ enum {
     TM_NODE_ERROR     = 1u << 2,
     TM_NODE_TRUNCATED = 1u << 3,
     TM_NODE_EXECUTABLE = 1u << 4,
+    TM_NODE_SUMMARY = 1u << 5, /* real directory with folded descendants */
+    TM_NODE_GROUP = 1u << 6, /* synthetic leaf: bytes/file_count of direct files */
 };
 
 typedef struct {
@@ -70,10 +74,13 @@ typedef struct {
     i32 (*needs_redraw)(void);
     /* Wait bounded milliseconds for a scan generation newer than `since`. */
     i32 (*wait_generation)(u64 since, u32 timeout_ms);
-    /* Host-side path reconstruction helper. Returns bytes written, 0 on overflow/invalid. */
+    /* Host-side path reconstruction helper. Returns bytes written, 0 for groups, overflow or invalid. */
     u32 (*node_path)(const FileIndexSnapshot *snap, u32 node, char *out, u32 cap);
     /* Root-relative path lookup (rejects ".."). */
     i32 (*lookup)(const FileIndexSnapshot *snap, const char *relpath, u32 *out_node);
+    /* Prefer detail under a root-relative directory. NULL/empty resets.
+     * Async; does not rebase paths. Changing root clears this preference. */
+    void (*focus)(const char *relpath);
 } FileIndexAPI;
 
 #endif
