@@ -336,7 +336,7 @@ static i32 tm_ui_layout_pending(const AppState *st, const FileIndexSnapshot *sna
     if (!g_layout_valid || g_layout_gen != (snap ? snap->generation : 0)) return 1;
     if (g_layout_w != st->cv_w || g_layout_h != st->cv_h ||
         g_layout_x != st->cv_x || g_layout_y != st->cv_y) return 1;
-    if (g_layout_metric != tm_ui_metric(st)) return 1;
+    if (g_layout_hide_binaries != st->hide_binaries || g_layout_metric != tm_ui_metric(st)) return 1;
     return !cstr_eq(g_layout_zoom, st->zoom_path);
 }
 
@@ -563,23 +563,14 @@ static void tm_ui_sync(App *app, AppState *st, const TreemapServices *svc, u64 n
         u64 lrev = svc->lines->revision ? svc->lines->revision() : 0;
         if (lrev != g_line_rev) {
             u64 lgen = 0;
-            u32 lcount = 0;
-            i32 lrun = 0;
-            u64 lgen2 = 0;
-            i32 lrun2 = 0;
             TmLensSummary lsum;
             MemoryZeroStruct(&lsum);
-            i32 got_lines = svc->lines->copy ? svc->lines->copy(g_line_counts, TM_INDEX_MAX_NODES, &lgen, &lcount, &lrun) : 0;
-            i32 got_lens = svc->lines->copy_lens ? svc->lines->copy_lens(g_lens_nodes, TM_INDEX_MAX_NODES, &lsum, &lgen2, &lrun2) : 0;
-            if (got_lines && got_lens) {
+            if (svc->lines->copy_lens &&
+                svc->lines->copy_lens(g_lens_nodes, TM_INDEX_MAX_NODES, &lsum, &lgen, NULL)) {
                 g_line_rev = lrev;
                 g_lens_sum = lsum;
-                if (g_line_gen != lgen) {
-                    g_line_gen = lgen;
-                    g_layout_valid = 0;
-                }
-                if (g_lens_gen != lgen2) {
-                    g_lens_gen = lgen2;
+                if (g_lens_gen != lgen) {
+                    g_lens_gen = lgen;
                     g_layout_valid = 0;
                     g_git_data_rev = 0;
                     g_color_serial++;
@@ -849,7 +840,7 @@ static void tm_canvas_draw(App *app, DrawRect bounds, void *data) {
     i32 need = !g_layout_valid || g_layout_gen != snap->generation ||
                g_layout_w != bounds.w || g_layout_h != bounds.h ||
                g_layout_x != bounds.x || g_layout_y != bounds.y ||
-               g_layout_metric != metric_eff || !cstr_eq(g_layout_zoom, st->zoom_path);
+               g_layout_hide_binaries != st->hide_binaries || g_layout_metric != metric_eff || !cstr_eq(g_layout_zoom, st->zoom_path);
     if (need) tm_rebuild_layout(app, st, svc, snap, bounds, now_ms, metric_eff);
     if (!g_label_valid || g_label_lens != lens_eff || g_label_metric != metric_eff ||
         g_label_git_rev != g_git_data_rev) {
@@ -872,7 +863,7 @@ static void tm_canvas_draw(App *app, DrawRect bounds, void *data) {
     app_rect(app, (f32)bounds.x, (f32)bounds.y, (f32)bounds.w, (f32)bounds.h, th->sunken_bg);
     if (g_tile_count == 0) {
         i32 lines_waiting = tm_ui_metric(st) == TM_METRIC_LINES &&
-                            (!snap || g_line_gen != snap->generation);
+                            (!snap || g_lens_gen != snap->generation);
         const char *msg = st->scanning ? "Scanning folder metrics..."
                          : (lines_waiting ? "Counting lines in files..."
                          : (st->hide_binaries && tm_ui_metric(st) == TM_METRIC_BYTES
@@ -1116,7 +1107,7 @@ static void tm_ui_toolbar(App *app, AppState *st, const TreemapServices *svc,
         UIWidget *cb_b = ui_checkbox(app, "tm_show_bins", &show_bins, "Bins");
         cb_b->width = ui_px(58.0f);
         cb_b->height = ui_px(30.0f);
-        cb_b->tooltip = "Show binary files and executables in the Bytes treemap";
+        cb_b->tooltip = "Show binaries and executables in every metric";
         tm_ui_disable(cb_b, blocked);
         if (!blocked && show_bins != (st->hide_binaries ? 0 : 1)) {
             undo_push(app, &st->hide_binaries, sizeof(st->hide_binaries));
@@ -1168,7 +1159,7 @@ static void tm_ui_toolbar(App *app, AppState *st, const TreemapServices *svc,
                                       TM_METRIC_LABELS, TM_METRIC_COUNT);
     metric_dd->width = ui_px(106.0f);
     metric_dd->height = ui_px(30.0f);
-    metric_dd->tooltip = "Tile area metric (hover options to preview)";
+    metric_dd->tooltip = "Code lines sizes by bytes when binaries or executables are visible";
     tm_ui_disable(metric_dd, blocked);
     if (st->metric != old_metric) {
         st->metric_preview = st->metric;
@@ -1319,7 +1310,8 @@ static void tm_ui_readout(App *app, AppState *st, const TreemapServices *svc,
     const FileIndexNode *hn = NULL;
     u32 hnode = 0;
     if (st->hover_valid && snap && svc && svc->files &&
-        tm_lookup_node(svc, snap, st->hover_path, &hnode) && hnode < snap->node_count) {
+        tm_lookup_node(svc, snap, st->hover_path, &hnode) && hnode < snap->node_count &&
+        hnode < TM_INDEX_MAX_NODES && g_layout_gen == snap->generation && g_agg[hnode] > 0.0) {
         hn = &snap->nodes[hnode];
     }
     if (hn) {
@@ -1346,22 +1338,18 @@ static void tm_ui_readout(App *app, AppState *st, const TreemapServices *svc,
         } else {
         char sz[32];
         treemap_fmt_size(hn->bytes, sz, sizeof(sz));
-        u32 line_count = ln ? ln->lines : 0u;
-        u32 code_count = ln ? ln->code_lines : 0u;
         f64 total = g_layout_root_total > 0.0 ? g_layout_root_total : 1.0;
-        f64 hw = (f64)hn->bytes;
-        if (metric == TM_METRIC_FILES) {
-            hw = (f64)((hn->flags & TM_NODE_DIR) ? hn->file_count : 1u);
-        } else if (metric == TM_METRIC_LINES) {
-            if (ln) hw = (f64)code_count;
-            else if (hn->flags & TM_NODE_DIR) hw = (f64)hn->file_count;
-            else hw = 1.0;
-        }
-        i32 pct10 = (i32)(hw * 1000.0 / total + 0.5);
+        i32 pct10 = (i32)(g_agg[hnode] * 1000.0 / total + 0.5);
         StrBuf sb = sb_from_buf(info, sizeof(info));
-        sb_fmt(&sb, "%s   \xc2\xb7   %u lines   \xc2\xb7   %u code   \xc2\xb7   %s (%d.%d%%)",
-               path, line_count, code_count, sz, pct10 / 10, pct10 % 10);
-        if (!ln && metric == TM_METRIC_LINES) sb_cstr(&sb, "   \xc2\xb7   counting lines...");
+        sb_cstr(&sb, path);
+        if (ln && !g_binary[hnode]) {
+            sb_fmt(&sb, "   \xc2\xb7   %u lines   \xc2\xb7   ", ln->lines);
+            sb_u64(&sb, g_visible_code[hnode]);
+            sb_cstr(&sb, " code");
+        } else if (!ln && metric == TM_METRIC_LINES) {
+            sb_cstr(&sb, "   \xc2\xb7   counting lines...");
+        }
+        sb_fmt(&sb, "   \xc2\xb7   %s (%d.%d%%)", sz, pct10 / 10, pct10 % 10);
         if (ln && (ln->fan_in > 0 || ln->fan_out > 0 || lens == TREEMAP_LENS_COUPLING)) {
             sb_fmt(&sb, "   \xc2\xb7   %u in / %u out", (u32)ln->fan_in, (u32)ln->fan_out);
         }
@@ -1401,15 +1389,21 @@ static void tm_ui_readout(App *app, AppState *st, const TreemapServices *svc,
             u32 files = snap->nodes[0].file_count;
             sb_fmt(&sb, "%u %s   \xc2\xb7   %s", files, files == 1 ? "file" : "files", sz);
             if (metric == TM_METRIC_LINES) {
-                if (snap && g_line_gen == snap->generation) {
-                    u32 code = (u32)(g_layout_root_total + 0.5);
-                    sb_fmt(&sb, "   \xc2\xb7   %u code", code);
+                if (snap && g_lens_gen == snap->generation) {
+                    sb_cstr(&sb, "   \xc2\xb7   ");
+                    sb_u64(&sb, g_root_code);
+                    sb_cstr(&sb, " code");
                 } else {
                     sb_fmt(&sb, "   \xc2\xb7   counting lines...");
                 }
             }
             if (st->hidden_count > 0) sb_fmt(&sb, "   \xc2\xb7   %d hidden", st->hidden_count);
         }
+    }
+    if (metric == TM_METRIC_LINES && g_area_metric == TM_METRIC_BYTES) {
+        UIWidget *scale = ui_label(app, "tm_area_scale", " Area: bytes");
+        scale->color = th->text_muted;
+        scale->height = ui_fill();
     }
     UIWidget *lbl = ui_label(app, "tm_readout_info", " %s", info[0] ? info : " ");
     lbl->width = ui_fill();
@@ -2188,7 +2182,7 @@ static void tm_ui_options_modal(App *app, AppState *st, u64 now_ms) {
                                 TM_METRIC_LABELS, TM_METRIC_COUNT);
     mdd->width = ui_fill();
     mdd->height = ui_px(row_h);
-    mdd->tooltip = "Area proportional to bytes, file count, or code lines (live preview)";
+    mdd->tooltip = "Code lines sizes by bytes when binaries or executables are visible";
     if (st->metric != old_metric) {
         st->metric_preview = st->metric;
         changed = 1;
@@ -2243,7 +2237,7 @@ static void tm_ui_options_modal(App *app, AppState *st, u64 now_ms) {
     }
     b32 fb_val = st->hide_binaries ? 1 : 0;
     UIWidget *cb_fb = ui_checkbox(app, "tm_opt_hide_binaries", &fb_val,
-                                  "Hide binary files and executables (bytes metric excludes them)");
+                                  "Hide binary files and executables in every metric");
     cb_fb->width = ui_fill();
     cb_fb->height = ui_px(26.0f);
     if (fb_val != (st->hide_binaries ? 1 : 0)) {
@@ -3215,7 +3209,9 @@ static void tm_ui_frame(App *app, AppState *st) {
         ui.lens_preview = st->lens_preview;
         ui.metric = st->metric;
         ui.metric_preview = st->metric_preview;
-        ui.line_ready = (st->index_gen && g_line_gen == st->index_gen) ? 1 : 0;
+        ui.area_metric = g_area_metric;
+        ui.visible_code = g_root_code;
+        ui.line_ready = (st->index_gen && g_lens_gen == st->index_gen) ? 1 : 0;
         ui.line_running = (svc->lines && svc->lines->running) ? svc->lines->running() : 0;
         ui.tile_count = (i32)g_tile_count;
         ui.pinned = tm_is_favorite(st, st->root) ? 1 : 0;

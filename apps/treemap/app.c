@@ -222,8 +222,11 @@ static u32 g_git_max_commits;
 static TmGitSummary g_git_sum_app;
 static TmBrowseView g_browse_view;
 static i32 g_browse_have;
-static u32 g_line_counts[TM_INDEX_MAX_NODES];
-static u64 g_line_gen;
+static u64 g_visible_code[TM_INDEX_MAX_NODES];
+static u8 g_binary[TM_INDEX_MAX_NODES];
+static u64 g_root_code;
+static i32 g_area_metric;
+static i32 g_layout_hide_binaries;
 static u64 g_line_rev;
 static TmLensNode g_lens_nodes[TM_INDEX_MAX_NODES];
 static TmLensSummary g_lens_sum;
@@ -782,12 +785,15 @@ static u64 tm_weight_u64(f64 weight, u64 fallback) {
     return (u64)(weight + 0.5);
 }
 
-static void tm_metric_text(const FileIndexNode *n, f64 weight, i32 metric, char *out, u32 cap) {
+static void tm_metric_text(const FileIndexNode *n, u32 node, const TmLensNode *ln, f64 weight, i32 metric,
+                           char *out, u32 cap) {
+    if (metric == TM_METRIC_LINES && g_area_metric == TM_METRIC_BYTES &&
+        (g_binary[node] || (n->flags & TM_NODE_DIR) || !ln)) metric = TM_METRIC_BYTES;
     if (metric == TM_METRIC_FILES) {
         u32 cnt = (n->flags & TM_NODE_DIR) ? (u32)(weight + 0.5) : 1u;
         cstr_fmt(out, cap, "%u %s", cnt, cnt == 1 ? "file" : "files");
     } else if (metric == TM_METRIC_LINES) {
-        u32 cnt = weight > 0.0 ? (u32)(weight + 0.5) : 0u;
+        u32 cnt = (u32)Min(g_visible_code[node], 0xffffffffu);
         if (cnt >= 10000u) {
             u32 k10 = cnt / 100u;
             cstr_fmt(out, cap, "%u.%uk code", k10 / 10u, k10 % 10u);
@@ -1098,7 +1104,7 @@ static void tm_relabel_tiles(App *app, const AppState *st, const TreemapServices
                     sb_cstr(&fb, " lint");
                 } else {
                     char mtxt[32];
-                    tm_metric_text(n, t->weight, metric, mtxt, sizeof(mtxt));
+                    tm_metric_text(n, node, ln, t->weight, metric, mtxt, sizeof(mtxt));
                     sb_cstr(&fb, "  \xc2\xb7  ");
                     sb_cstr(&fb, mtxt);
                 }
@@ -1140,7 +1146,7 @@ static void tm_relabel_tiles(App *app, const AppState *st, const TreemapServices
                     }
                 } else {
                     char mtxt[32];
-                    tm_metric_text(n, t->weight, metric, mtxt, sizeof(mtxt));
+                    tm_metric_text(n, node, ln, t->weight, metric, mtxt, sizeof(mtxt));
                     i32 pct = g_layout_root_total > 0.0
                         ? (i32)((t->weight * 100.0 / g_layout_root_total) + 0.5) : 0;
                     if (w >= 110.0f && pct > 0) cstr_fmt(g_subs[i], sizeof(g_subs[i]), "%s (%d%%)", mtxt, pct);
@@ -1167,7 +1173,7 @@ static void tm_ensure_node_colors(const AppState *st, i32 lens,
     i32 is_dir = (n->flags & TM_NODE_DIR) != 0;
     const TmLensNode *ln = NULL;
     if (g_lens_gen == snap->generation && node < TM_INDEX_MAX_NODES) ln = &g_lens_nodes[node];
-    i32 is_bin = ln ? (ln->binary != 0) : tm_is_binary_name(name);
+    i32 is_bin = g_binary[node];
     i32 light = ui_theme()->is_light ? 1 : 0;
     i32 rank = g_node_rank[node];
     i32 subdep = g_node_subdepth[node];
@@ -1651,11 +1657,27 @@ static void tm_rebuild_layout(App *app, AppState *st, const TreemapServices *svc
     if (count > TM_INDEX_MAX_NODES) count = TM_INDEX_MAX_NODES;
 
     for (u32 i = 0; i < count; ++i) {
+        const FileIndexNode *src = &snap->nodes[i];
+        TreemapNode *dst = &g_nodes[i];
+        dst->id = (u64)i;
+        dst->parent = src->parent == 0xffffffffu ? -1 : (i32)src->parent;
+        dst->first_child = src->first_child == 0xffffffffu ? -1 : (i32)src->first_child;
+        dst->next_sibling = src->next_sibling == 0xffffffffu ? -1 : (i32)src->next_sibling;
+        dst->is_dir = (src->flags & TM_NODE_DIR) != 0;
+        dst->self_weight = 0.0;
+        g_binary[i] = 0;
+        g_visible_code[i] = 0;
         g_hidden_mask[i] = 0;
         g_node_rank[i] = -1;
         g_node_subdepth[i] = 0;
     }
-    if (snap && zoom_node < count) {
+    g_root_code = 0;
+    g_area_metric = metric;
+    g_mtime_min = 0xffffffffffffffffULL;
+    g_mtime_max = 0;
+    u32 tile_count = 0;
+    g_layout_root_total = 0.0;
+    if (snap && zoom_node < count && canvas.w > 0 && canvas.h > 0) {
         for (i32 h = 0; h < Clamp(0, st->hidden_count, TM_HIDDEN_MAX); ++h) {
             u32 hn = 0;
             if (st->hidden_paths[h][0] && tm_lookup_node(svc, snap, st->hidden_paths[h], &hn) &&
@@ -1663,93 +1685,59 @@ static void tm_rebuild_layout(App *app, AppState *st, const TreemapServices *svc
                 g_hidden_mask[hn] = 1;
             }
         }
-        u32 head = 0;
+        /* Classify only the visible subtree. A hidden sibling must not change
+         * the scale, and a pending scan has bytes but no measured code yet. */
+        i32 ready = g_lens_gen == snap->generation;
+        if (metric == TM_METRIC_LINES && !ready) g_area_metric = TM_METRIC_BYTES;
         u32 tail = 0;
+        g_visit[tail++] = (i32)zoom_node;
         i32 rank = 0;
-        for (u32 c = snap->nodes[zoom_node].first_child; c != 0xffffffffu && c < count;
-             c = snap->nodes[c].next_sibling) {
-            if (g_hidden_mask[c]) continue;
-            if (snap->nodes[c].flags & TM_NODE_DIR) {
-                g_node_rank[c] = (i16)rank++;
-                g_node_subdepth[c] = 0;
-                if (tail < TM_INDEX_MAX_NODES) g_visit[tail++] = (i32)c;
-            }
-        }
-        while (head < tail) {
-            u32 u = (u32)g_visit[head++];
-            i16 urank = g_node_rank[u];
-            u8 udep = g_node_subdepth[u];
-            for (u32 c = snap->nodes[u].first_child; c != 0xffffffffu && c < count;
-                 c = snap->nodes[c].next_sibling) {
-                if (g_hidden_mask[c]) continue;
-                g_node_rank[c] = urank;
-                if (snap->nodes[c].flags & TM_NODE_DIR) {
-                    g_node_subdepth[c] = (u8)Min(255, (i32)udep + 1);
-                    if (tail < TM_INDEX_MAX_NODES) g_visit[tail++] = (i32)c;
-                } else {
-                    g_node_subdepth[c] = udep;
-                }
-            }
-        }
-    }
-
-    g_mtime_min = 0xffffffffffffffffULL;
-    g_mtime_max = 0;
-    for (u32 i = 1; i < count; ++i) {
-        if (g_hidden_mask[i] || (snap->nodes[i].flags & TM_NODE_DIR)) continue;
-        u64 mt = snap->nodes[i].mtime_sec;
-        if (mt == 0) continue;
-        if (mt < g_mtime_min) g_mtime_min = mt;
-        if (mt > g_mtime_max) g_mtime_max = mt;
-    }
-    if (g_mtime_min == 0xffffffffffffffffULL) g_mtime_min = 0;
-
-    u32 tile_count = 0;
-    g_layout_root_total = 0.0;
-    if (snap && count > 0 && canvas.w > 0 && canvas.h > 0) {
-        for (u32 i = 0; i < count; ++i) {
+        for (u32 head = 0; head < tail && head < count; ++head) {
+            u32 i = (u32)g_visit[head];
             const FileIndexNode *src = &snap->nodes[i];
             TreemapNode *dst = &g_nodes[i];
-            dst->id = (u64)i;
-            dst->parent = src->parent == 0xffffffffu ? -1 : (i32)src->parent;
-            dst->first_child = src->first_child == 0xffffffffu ? -1 : (i32)src->first_child;
-            dst->next_sibling = src->next_sibling == 0xffffffffu ? -1 : (i32)src->next_sibling;
-            dst->is_dir = (src->flags & TM_NODE_DIR) != 0;
             if (dst->is_dir) {
-                dst->self_weight = 0.0;
-            } else {
-                char name[256];
-                tm_node_name(snap, i, name, sizeof(name));
-                i32 lens_ready = g_lens_gen == snap->generation && i < TM_INDEX_MAX_NODES;
-                i32 is_binary = lens_ready ? (g_lens_nodes[i].binary != 0) : tm_is_binary_name(name);
-                i32 is_exec = (src->flags & TM_NODE_EXECUTABLE) != 0;
-                i32 excluded = 0;
-                if (metric == TM_METRIC_BYTES) {
-                    excluded = st->hide_binaries && (is_binary || is_exec);
-                } else {
-                    /* Original Code lines gating: binaries never enter non-bytes metrics. */
-                    excluded = is_binary;
-                }
-                if (excluded) {
-                    dst->self_weight = 0.0;
-                } else if (metric == TM_METRIC_FILES) {
-                    dst->self_weight = 1.0;
-                } else if (metric == TM_METRIC_LINES) {
-                    if (lens_ready) {
-                        u32 lc = g_lens_nodes[i].code_lines;
-                        dst->self_weight = lc > 0 ? (f64)lc : 0.0;
-                    } else if (i < TM_INDEX_MAX_NODES && g_line_gen == snap->generation &&
-                               g_line_counts[i] != TM_LINE_UNKNOWN) {
-                        u32 lc = g_line_counts[i];
-                        dst->self_weight = lc > 0 ? (f64)lc : 0.0;
+                for (u32 c = src->first_child, steps = 0; c < count && tail < count && steps < count;
+                     c = snap->nodes[c].next_sibling, ++steps) {
+                    if (g_hidden_mask[c]) continue;
+                    g_visit[tail++] = (i32)c;
+                    i32 dir = (snap->nodes[c].flags & TM_NODE_DIR) != 0;
+                    if (i == zoom_node) {
+                        if (dir) g_node_rank[c] = (i16)rank++;
                     } else {
-                        dst->self_weight = 1.0;
+                        g_node_rank[c] = g_node_rank[i];
+                        g_node_subdepth[c] = (u8)Min(255, g_node_subdepth[i] + dir);
                     }
-                } else {
-                    dst->self_weight = (f64)src->bytes;
                 }
+                continue;
+            }
+            char name[256];
+            tm_node_name(snap, i, name, sizeof(name));
+            g_binary[i] = (ready && g_lens_nodes[i].binary) || tm_is_binary_name(name);
+            i32 bin_or_exec = g_binary[i] || (src->flags & TM_NODE_EXECUTABLE);
+            if (st->hide_binaries && bin_or_exec) {
+                g_hidden_mask[i] = 1;
+                continue;
+            }
+            if (metric == TM_METRIC_LINES && bin_or_exec && src->bytes) g_area_metric = TM_METRIC_BYTES;
+            if (ready && !g_binary[i]) g_visible_code[i] = g_lens_nodes[i].code_lines;
+            if (src->mtime_sec) {
+                g_mtime_min = Min(g_mtime_min, src->mtime_sec);
+                g_mtime_max = Max(g_mtime_max, src->mtime_sec);
             }
         }
+        for (u32 j = tail; j > 1; --j) {
+            u32 i = (u32)g_visit[j - 1];
+            TreemapNode *dst = &g_nodes[i];
+            if (g_hidden_mask[i]) continue;
+            g_visible_code[dst->parent] += g_visible_code[i];
+            if (dst->is_dir) continue;
+            dst->self_weight = g_area_metric == TM_METRIC_FILES ? 1.0 :
+                               g_area_metric == TM_METRIC_LINES ? (f64)g_visible_code[i] :
+                               (f64)snap->nodes[i].bytes;
+        }
+        g_root_code = g_visible_code[zoom_node];
+        if (g_mtime_min == 0xffffffffffffffffULL) g_mtime_min = 0;
         TreemapConfig cfg;
         MemoryZeroStruct(&cfg);
         cfg.header_h = 21.0f;
@@ -1890,6 +1878,7 @@ static void tm_rebuild_layout(App *app, AppState *st, const TreemapServices *svc
     g_layout_x = canvas.x;
     g_layout_y = canvas.y;
     g_layout_metric = metric;
+    g_layout_hide_binaries = st->hide_binaries;
     g_layout_valid = 1;
 }
 

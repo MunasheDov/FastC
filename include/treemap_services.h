@@ -36,6 +36,8 @@ typedef struct {
     i32 lens_preview;
     i32 metric;
     i32 metric_preview;
+    i32 area_metric;
+    u64 visible_code;
     i32 line_ready;
     i32 line_running;
     i32 tile_count;

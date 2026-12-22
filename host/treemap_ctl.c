@@ -848,6 +848,10 @@ static void ctl_cmd_status(StrBuf *sb) {
         sb_u64(sb, (u64)(ui.metric >= 0 ? ui.metric : 0));
         j_key(sb, "metric_preview");
         sb_u64(sb, (u64)(ui.metric_preview >= 0 ? ui.metric_preview : 0));
+        j_key(sb, "area_metric");
+        sb_u64(sb, (u64)ui.area_metric);
+        j_key(sb, "visible_code");
+        sb_u64(sb, ui.visible_code);
         j_key(sb, "line_ready");
         j_bool(sb, ui.line_ready != 0);
         j_key(sb, "line_running");

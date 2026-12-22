@@ -68,6 +68,11 @@ int main(void) {
     cstr_fmt(path, sizeof(path), "%s/exec-tool", lines_root);
     CHECK(write_lines(path, 5) != 0);
     CHECK(os_file_make_executable(path) != 0);
+    cstr_fmt(path, sizeof(path), "%s/tool.EXE", lines_root);
+    CHECK(write_lines(path, 8) != 0);
+    cstr_fmt(path, sizeof(path), "%s/data", lines_root);
+    u8 binary[64] = {0};
+    CHECK(os_file_write_all(path, binary, sizeof(binary)) != 0);
 
     char git_root[OS_PATH_MAX];
     if (!os_temp_dir_create("tm-standalone-git", git_root, sizeof(git_root))) return 1;
@@ -475,8 +480,8 @@ int main(void) {
     CHECK(seed_after != 0);
     CHECK(seed_after != seed_before);
 
-    /* Code lines metric sizes by the original scanner's non-blank/non-comment
-     * code-line count, omitting files and folders with zero code lines; Bins hides executables. */
+    /* Exercise all three metrics with a script, a named executable and a NUL probe. */
+    const char *c_metric_files[] = { FASTC_TREEMAP_BIN, "ctl", "metric", "files", NULL };
     const char *c_root_lines[] = { FASTC_TREEMAP_BIN, "ctl", "root", lines_root, NULL };
     const char *c_metric_lines[] = { FASTC_TREEMAP_BIN, "ctl", "metric", "lines", NULL };
     const char *c_metric_bytes[] = { FASTC_TREEMAP_BIN, "ctl", "metric", "bytes", NULL };
@@ -488,21 +493,21 @@ int main(void) {
     CHECK(wait_ctl_has(env_ctl, c_status, "\"line_ready\":true", 3000) != 0);
     CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
     CHECK(cstr_find(out, "\"metric\":2") != NULL);
-    CHECK(cstr_find(out, "\"tile_count\":3") != NULL);
+    CHECK(cstr_find(out, "\"tile_count\":5") != NULL);
+    CHECK(cstr_find(out, "\"area_metric\":0,\"visible_code\":45") != NULL);
+    CHECK(run_cmd(c_bins_btn, env_ctl, out, sizeof(out)) == 0);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"area_metric\":2,\"visible_code\":40", 1500));
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"tile_count\":2", 1500));
+    CHECK(run_cmd(c_metric_files, env_ctl, out, sizeof(out)) == 0);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"area_metric\":1,\"visible_code\":40", 1500));
+    CHECK(run_cmd(c_bins_btn, env_ctl, out, sizeof(out)) == 0);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"tile_count\":5", 1500));
     CHECK(run_cmd(c_metric_bytes, env_ctl, out, sizeof(out)) == 0);
-    os_sleep_ms(300);
-    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
-    CHECK(cstr_find(out, "\"tile_count\":3") != NULL);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"area_metric\":0", 1500));
     CHECK(run_cmd(c_bins_btn, env_ctl, out, sizeof(out)) == 0);
-    os_sleep_ms(300);
-    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
-    CHECK(cstr_find(out, "\"hide_binaries\":true") != NULL);
-    CHECK(cstr_find(out, "\"tile_count\":2") != NULL);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"tile_count\":2", 1500));
     CHECK(run_cmd(c_bins_btn, env_ctl, out, sizeof(out)) == 0);
-    os_sleep_ms(300);
-    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
-    CHECK(cstr_find(out, "\"hide_binaries\":false") != NULL);
-    CHECK(cstr_find(out, "\"tile_count\":3") != NULL);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"tile_count\":5", 1500));
     const char *c_stat_plain[] = { FASTC_TREEMAP_BIN, "ctl", "stat", "plain.txt", NULL };
     const char *c_stat_notes[] = { FASTC_TREEMAP_BIN, "ctl", "stat", "notes.txt", NULL };
     CHECK(wait_ctl_has(env_ctl, c_stat_plain, "\"code_lines\":10", 3000) != 0);
