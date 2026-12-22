@@ -83,7 +83,7 @@ static const struct {
     { "Go to parent folder", TM_CFG_PARENT },
     { "Metric: Bytes", TM_CFG_METRIC_BYTES },
     { "Metric: File count", TM_CFG_METRIC_FILES },
-    { "Metric: Line count", TM_CFG_METRIC_LINES },
+    { "Metric: Code lines", TM_CFG_METRIC_LINES },
     { "Toggle folder wrappers", TM_CFG_HIDE_WRAPPERS },
     { "Toggle binary files", TM_CFG_HIDE_BINARIES },
     { "Filter: Show All Hidden Items", TM_CFG_UNHIDE_ALL },
@@ -765,7 +765,12 @@ static void tm_metric_text(const FileIndexNode *n, f64 weight, i32 metric, char 
         cstr_fmt(out, cap, "%u %s", cnt, cnt == 1 ? "file" : "files");
     } else if (metric == TM_METRIC_LINES) {
         u32 cnt = weight > 0.0 ? (u32)(weight + 0.5) : 0u;
-        cstr_fmt(out, cap, "%u %s", cnt, cnt == 1 ? "line" : "lines");
+        if (cnt >= 10000u) {
+            u32 k10 = cnt / 100u;
+            cstr_fmt(out, cap, "%u.%uk code", k10 / 10u, k10 % 10u);
+        } else {
+            cstr_fmt(out, cap, "%u code", cnt);
+        }
     } else {
         u64 bytes = tm_weight_u64(weight, n->bytes);
         treemap_fmt_size(bytes, out, cap);
@@ -1706,7 +1711,7 @@ static void tm_rebuild_layout(App *app, AppState *st, const TreemapServices *svc
                     dst->self_weight = 1.0;
                 } else if (metric == TM_METRIC_LINES) {
                     if (lens_ready) {
-                        u32 lc = g_lens_nodes[i].lines;
+                        u32 lc = g_lens_nodes[i].code_lines;
                         dst->self_weight = lc > 0 ? (f64)lc : 0.0;
                     } else if (i < TM_INDEX_MAX_NODES && g_line_gen == snap->generation &&
                                g_line_counts[i] != TM_LINE_UNKNOWN) {
@@ -2602,7 +2607,9 @@ static void tm_exec_control(App *app, AppState *st, const TreemapServices *svc, 
             i32 found = -1;
             if (cstr_eq_nocase(args[ai], "bytes")) found = TM_METRIC_BYTES;
             else if (cstr_eq_nocase(args[ai], "files") || cstr_eq_nocase(args[ai], "file count")) found = TM_METRIC_FILES;
-            else if (cstr_eq_nocase(args[ai], "lines") || cstr_eq_nocase(args[ai], "line count")) found = TM_METRIC_LINES;
+            else if (cstr_eq_nocase(args[ai], "lines") || cstr_eq_nocase(args[ai], "line count") ||
+                     cstr_eq_nocase(args[ai], "code") || cstr_eq_nocase(args[ai], "code lines"))
+                found = TM_METRIC_LINES;
             if (found < 0) {
                 cstr_fmt(reply, reply_cap, "{\"ok\":false,\"error\":\"unknown metric\"}");
                 return;
@@ -2611,7 +2618,7 @@ static void tm_exec_control(App *app, AppState *st, const TreemapServices *svc, 
             st->metric_preview = found;
             tm_mark_persist(st);
         }
-        static const char *const metric_names[] = { "bytes", "files", "lines" };
+        static const char *const metric_names[] = { "bytes", "files", "code lines" };
         cstr_fmt(reply, reply_cap, "%s", metric_names[Clamp(0, st->metric, TM_METRIC_COUNT - 1)]);
         return;
     }

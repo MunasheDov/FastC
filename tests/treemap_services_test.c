@@ -417,6 +417,9 @@ int main(void) {
     CHECK(os_file_write_all(path, ac_src, (usize)cstr_len(ac_src)));
     cstr_fmt(path, sizeof(path), "%s/b.h", lens_root);
     CHECK(os_file_write_all(path, "int b;\n", 7));
+    cstr_fmt(path, sizeof(path), "%s/notes.c", lens_root);
+    const char *notes_src = "// only a comment\n\n/* block */\n";
+    CHECK(os_file_write_all(path, notes_src, (usize)cstr_len(notes_src)));
     char report_path[OS_PATH_MAX];
     cstr_fmt(report_path, sizeof(report_path), "%s/.fastc-repetition.tsv", lens_root);
     const char *report_src = "a.c\t100\t20\tb.h\t5\t7\texact\n"
@@ -426,11 +429,12 @@ int main(void) {
     CHECK(wait_scan() != 0);
     const FileIndexSnapshot *lsnap = fs_index_api()->acquire();
     CHECK(lsnap != NULL);
-    u32 n_plain = 0, n_fake = 0, n_ac = 0, n_bh = 0;
+    u32 n_plain = 0, n_fake = 0, n_ac = 0, n_bh = 0, n_notes = 0;
     CHECK(fs_index_lookup(lsnap, "plain.dat", &n_plain) != 0);
     CHECK(fs_index_lookup(lsnap, "fake.png", &n_fake) != 0);
     CHECK(fs_index_lookup(lsnap, "a.c", &n_ac) != 0);
     CHECK(fs_index_lookup(lsnap, "b.h", &n_bh) != 0);
+    CHECK(fs_index_lookup(lsnap, "notes.c", &n_notes) != 0);
     u32 absent = 0;
     CHECK(fs_index_lookup(lsnap, ".hidden/secret.txt", &absent) == 0);
     CHECK(fs_index_lookup(lsnap, ".fastc-repetition.tsv", &absent) == 0);
@@ -455,6 +459,7 @@ int main(void) {
     CHECK(g_lens_nodes[n_fake].lint_checked == 0);
     CHECK(g_lens_nodes[n_ac].binary == 0);
     CHECK(g_lens_nodes[n_ac].lines == 4);
+    CHECK(g_lens_nodes[n_ac].code_lines == 4);
     CHECK(g_lens_nodes[n_ac].lint_checked == 1);
     CHECK(g_lens_nodes[n_ac].lint_total > 0);
     CHECK(g_lens_nodes[n_ac].fan_out == 1);
@@ -463,11 +468,17 @@ int main(void) {
     CHECK(g_lens_nodes[n_ac].repeat_total == 100);
     CHECK(g_lens_nodes[n_ac].repeat_tokens == 20);
     CHECK(g_lens_nodes[n_ac].repeat_peer == n_bh);
+    CHECK(g_lens_nodes[n_notes].lines == 3);
+    CHECK(g_lens_nodes[n_notes].code_lines == 0);
     CHECK(g_lens_nodes[0].fan_in == 1);
     CHECK(g_lens_nodes[0].fan_out == 1);
     CHECK(g_lens_nodes[0].lint_total == g_lens_nodes[n_ac].lint_total);
     CHECK(g_lens_nodes[0].lines == g_lens_nodes[n_plain].lines + g_lens_nodes[n_fake].lines +
-                                       g_lens_nodes[n_ac].lines + g_lens_nodes[n_bh].lines);
+                                       g_lens_nodes[n_ac].lines + g_lens_nodes[n_bh].lines +
+                                       g_lens_nodes[n_notes].lines);
+    CHECK(g_lens_nodes[0].code_lines == g_lens_nodes[n_fake].code_lines +
+                                            g_lens_nodes[n_ac].code_lines +
+                                            g_lens_nodes[n_bh].code_lines);
     CHECK(lens_sum.max_fan_in >= 1);
     CHECK(lens_sum.max_fan_out >= 1);
     CHECK(lens_sum.lint_max_file >= g_lens_nodes[n_ac].lint_total);

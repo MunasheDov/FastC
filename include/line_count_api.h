@@ -23,6 +23,7 @@ enum {
  * status/counts, import coupling, and repetition report data. */
 typedef struct {
     u32 lines;
+    u32 code_lines;
     u32 repeat_total;
     u32 repeat_tokens;
     u32 repeat_peer;

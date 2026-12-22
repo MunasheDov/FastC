@@ -27,7 +27,7 @@ enum {
 static const char *const TM_METRIC_LABELS[TM_METRIC_COUNT] = {
     "Bytes",
     "File count",
-    "Line count",
+    "Code lines",
 };
 
 static const char *const g_tm_diff_style_labels[TM_DIFF_STYLE_COUNT] = {
@@ -1347,19 +1347,20 @@ static void tm_ui_readout(App *app, AppState *st, const TreemapServices *svc,
         char sz[32];
         treemap_fmt_size(hn->bytes, sz, sizeof(sz));
         u32 line_count = ln ? ln->lines : 0u;
+        u32 code_count = ln ? ln->code_lines : 0u;
         f64 total = g_layout_root_total > 0.0 ? g_layout_root_total : 1.0;
         f64 hw = (f64)hn->bytes;
         if (metric == TM_METRIC_FILES) {
             hw = (f64)((hn->flags & TM_NODE_DIR) ? hn->file_count : 1u);
         } else if (metric == TM_METRIC_LINES) {
-            if (ln) hw = (f64)line_count;
+            if (ln) hw = (f64)code_count;
             else if (hn->flags & TM_NODE_DIR) hw = (f64)hn->file_count;
             else hw = 1.0;
         }
         i32 pct10 = (i32)(hw * 1000.0 / total + 0.5);
         StrBuf sb = sb_from_buf(info, sizeof(info));
-        sb_fmt(&sb, "%s   \xc2\xb7   %u lines   \xc2\xb7   %s (%d.%d%%)",
-               path, line_count, sz, pct10 / 10, pct10 % 10);
+        sb_fmt(&sb, "%s   \xc2\xb7   %u lines   \xc2\xb7   %u code   \xc2\xb7   %s (%d.%d%%)",
+               path, line_count, code_count, sz, pct10 / 10, pct10 % 10);
         if (!ln && metric == TM_METRIC_LINES) sb_cstr(&sb, "   \xc2\xb7   counting lines...");
         if (ln && (ln->fan_in > 0 || ln->fan_out > 0 || lens == TREEMAP_LENS_COUPLING)) {
             sb_fmt(&sb, "   \xc2\xb7   %u in / %u out", (u32)ln->fan_in, (u32)ln->fan_out);
@@ -1401,8 +1402,8 @@ static void tm_ui_readout(App *app, AppState *st, const TreemapServices *svc,
             sb_fmt(&sb, "%u %s   \xc2\xb7   %s", files, files == 1 ? "file" : "files", sz);
             if (metric == TM_METRIC_LINES) {
                 if (snap && g_line_gen == snap->generation) {
-                    u32 lines = (u32)(g_layout_root_total + 0.5);
-                    sb_fmt(&sb, "   \xc2\xb7   %u %s", lines, lines == 1 ? "line" : "lines");
+                    u32 code = (u32)(g_layout_root_total + 0.5);
+                    sb_fmt(&sb, "   \xc2\xb7   %u code", code);
                 } else {
                     sb_fmt(&sb, "   \xc2\xb7   counting lines...");
                 }
@@ -2187,7 +2188,7 @@ static void tm_ui_options_modal(App *app, AppState *st, u64 now_ms) {
                                 TM_METRIC_LABELS, TM_METRIC_COUNT);
     mdd->width = ui_fill();
     mdd->height = ui_px(row_h);
-    mdd->tooltip = "Area proportional to bytes, file count, or line count (live preview)";
+    mdd->tooltip = "Area proportional to bytes, file count, or code lines (live preview)";
     if (st->metric != old_metric) {
         st->metric_preview = st->metric;
         changed = 1;

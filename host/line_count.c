@@ -290,15 +290,6 @@ static i32 lc_is_ident_char(u8 c) {
            (c >= '0' && c <= '9') || c == '_';
 }
 
-static i32 lc_is_stmt_keyword(const char *w, i32 n) {
-    if (n == 2) return MemoryMatch(w, "if", 2) || MemoryMatch(w, "do", 2);
-    if (n == 3) return MemoryMatch(w, "for", 3);
-    if (n == 4) return MemoryMatch(w, "case", 4);
-    if (n == 5) return MemoryMatch(w, "while", 5);
-    if (n == 6) return MemoryMatch(w, "switch", 6);
-    return 0;
-}
-
 static void lc_measure_buffer(const u8 *buf, usize file_len, const char *rel_path, const char *name,
                               TmLensNode *out, u64 out_imports[LC_IMPORTS_MAX], u8 *out_import_count) {
     out->binary = 0;
@@ -330,6 +321,7 @@ static void lc_measure_buffer(const u8 *buf, usize file_len, const char *rel_pat
     i32 count_stmts = (lang == 1);
 
     u32 lines = 0;
+    u32 code_lines = 0;
     i32 in_block_comment = 0;
     i32 in_line_comment = 0;
     i32 in_preproc = 0;
@@ -356,6 +348,7 @@ static void lc_measure_buffer(const u8 *buf, usize file_len, const char *rel_pat
             }
             line_buffer_length = 0;
             lines++;
+            if (line_has_code) code_lines++;
             if (count_stmts && word_len > 0) word_len = 0;
             line_has_code = 0;
             in_line_comment = 0;
@@ -451,8 +444,6 @@ static void lc_measure_buffer(const u8 *buf, usize file_len, const char *rel_pat
         }
         prev_backslash = (c == '\\');
     }
-    (void)line_has_code;
-    (void)lc_is_stmt_keyword;
     if (!ended_with_nl && file_len > 0) {
         if (line_buffer_length > 0 && *out_import_count < LC_IMPORTS_MAX) {
             line_buffer[line_buffer_length] = '\0';
@@ -460,8 +451,10 @@ static void lc_measure_buffer(const u8 *buf, usize file_len, const char *rel_pat
                                     out_imports, out_import_count);
         }
         lines++;
+        if (line_has_code) code_lines++;
     }
     out->lines = lines;
+    out->code_lines = code_lines;
 }
 
 static void lc_coupling_insert(LensCoupling *tbl, u64 hash, i32 node_index) {
@@ -797,6 +790,7 @@ static void lc_job(const void *raw_req, void *user_ctx) {
         p->repeat_total = lc_sat_u32(p->repeat_total, c->repeat_total);
         p->repeat_tokens = lc_sat_u32(p->repeat_tokens, c->repeat_tokens);
         p->lines = lc_sat_u32(p->lines, c->lines);
+        p->code_lines = lc_sat_u32(p->code_lines, c->code_lines);
         if (c->repeat_kind > p->repeat_kind) p->repeat_kind = c->repeat_kind;
         p->fan_in = lc_sat_add_u16(p->fan_in, c->fan_in);
         p->fan_out = lc_sat_add_u16(p->fan_out, c->fan_out);

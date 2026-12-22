@@ -450,7 +450,8 @@ int main(void) {
     CHECK(run_cmd(c_rescan, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(500);
 
-    /* Line count metric sizes by off-thread line counts; Bins hides executables. */
+    /* Code lines metric sizes by the original scanner's non-blank/non-comment
+     * code-line count, omitting files and folders with zero code lines; Bins hides executables. */
     const char *c_root_lines[] = { FASTC_TREEMAP_BIN, "ctl", "root", lines_root, NULL };
     const char *c_metric_lines[] = { FASTC_TREEMAP_BIN, "ctl", "metric", "lines", NULL };
     const char *c_metric_bytes[] = { FASTC_TREEMAP_BIN, "ctl", "metric", "bytes", NULL };
