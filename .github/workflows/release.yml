@@ -22,6 +22,8 @@ jobs:
       FASTC_LINUX_CONTAINER: quay.io/pypa/manylinux2014_x86_64
       FASTC_BUDGET_SCALE: '2.0'
       TCC_REV: 3d75aa81765c1231b00a54249e3febb3619f0fb0
+      CCACHE_COMPRESS: 'true'
+      CCACHE_MAXSIZE: '1G'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -41,12 +43,20 @@ jobs:
             ~/.local/lib/libtcc.a
             ~/.local/include/libtcc.h
           key: tcc-ubuntu24-x64-${{ env.TCC_REV }}
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cache/ccache
+            ~/.cache/ccache-linux
+          key: ccache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ runner.os }}-
       - name: Prepare Linux compatibility image and missing packages concurrently
         run: |
           docker pull --quiet "$FASTC_LINUX_CONTAINER" &
           image=$!
           packages=()
-          for pkg in ninja-build libx11-dev libgl-dev libfreetype-dev fonts-dejavu-core fontconfig libopus0 gcc-mingw-w64-x86-64-posix zstd zip; do
+          for pkg in ninja-build libx11-dev libgl-dev libfreetype-dev fonts-dejavu-core fontconfig libopus0 gcc-mingw-w64-x86-64-posix ccache zstd zip; do
             if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -qx 'install ok installed'; then
               packages+=("$pkg")
             fi

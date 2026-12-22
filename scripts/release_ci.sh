@@ -208,6 +208,9 @@ build_linux_in_container() {
             cmd+=(-v "/usr/include/$sub:/ext_inc/$sub:ro")
         fi
     done
+    mkdir -p "$HOME/.cache/ccache-linux"
+    cmd+=(-v "$HOME/.cache/ccache-linux:/ccache" -e CCACHE_DIR=/ccache
+          -e CCACHE_COMPRESS=1 -e CCACHE_MAXSIZE=1G)
     local -a cmake_args=(
         cmake -S . -B build/linux-glibc217 -G "Unix Makefiles"
         -DCMAKE_C_COMPILER=gcc
@@ -217,11 +220,11 @@ build_linux_in_container() {
         "-DFASTC_UPDATE_FALLBACK_URL=$FALLBACK_URL"
         "-DFASTC_UPDATE_PUBKEY=$PUBKEY"
     )
-    local inner="" a
+    local inner="cc_arg=(); if command -v ccache >/dev/null 2>&1; then cc_arg=(-DCMAKE_C_COMPILER_LAUNCHER=ccache); fi; " a
     for a in "${cmake_args[@]}"; do
         inner+="$(printf '%q ' "$a")"
     done
-    inner+="&& cmake --build build/linux-glibc217 --target app_${APP} -j${JOBS}"
+    inner+="\"\${cc_arg[@]}\" && cmake --build build/linux-glibc217 --target app_${APP} -j${JOBS}"
     cmd+=("$container" bash -ec "$inner")
     run "${cmd[@]}"
     run "$ROOT/scripts/portability_check.sh" --elf "$ROOT/bin/$APP" --max-glibc 2.17
@@ -260,7 +263,9 @@ build_targets() {
         fi
     done < <(app_tests)
     if [[ $have_player -eq 1 ]]; then
-        native_targets+=(fc_pcm fc_standalone_test fc_scenarios library-test metadata-test)
+        native_targets+=(fc_pcm fc_standalone_test fc_scenarios library-test metadata-test
+                         gen_i18n gen_musicplayer_icon musicplayer-core-test
+                         musicplayer-media-test musicplayer-tags-test)
     fi
     while IFS= read -r test_name; do
         [[ -n $test_name ]] || continue
