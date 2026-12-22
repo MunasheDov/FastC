@@ -1,6 +1,7 @@
 #include "treemap_ctl.h"
 #include "treemap_services.h"
 #include "file_index_api.h"
+#include "line_count.h"
 #include "file_ops_api.h"
 #include "preview_api.h"
 #include "fs_index.h"
@@ -217,7 +218,7 @@ static i32 emit_node_json(StrBuf *sb, const FileIndexSnapshot *snap, u32 node, u
     name[0] = '\0';
     fs_index_node_path(snap, node, path, sizeof(path));
     node_name_copy(snap, node, name, sizeof(name));
-    u32 need = (u32)cstr_len(path) * 2u + (u32)cstr_len(name) * 2u + 512u;
+    u32 need = (u32)cstr_len(path) * 2u + (u32)cstr_len(name) * 2u + 1024u;
     if (sb->len + need >= cap) return 0;
     const FileIndexNode *n = &snap->nodes[node];
     sb_char(sb, '{');
@@ -239,6 +240,29 @@ static i32 emit_node_json(StrBuf *sb, const FileIndexSnapshot *snap, u32 node, u
     sb_u64(sb, n->mtime_sec);
     sb_cstr(sb, ",\"flags\":");
     sb_u64(sb, n->flags);
+    const LineCountAPI *lc = line_count_api();
+    TmLensNode lens;
+    MemoryZeroStruct(&lens);
+    if (lc && lc->get_lens && lc->get_lens(node, &lens)) {
+        sb_cstr(sb, ",\"lines\":");
+        sb_u64(sb, lens.lines);
+        sb_cstr(sb, ",\"code_lines\":");
+        sb_u64(sb, lens.code_lines);
+        sb_cstr(sb, ",\"binary\":");
+        j_bool(sb, lens.binary != 0);
+        sb_cstr(sb, ",\"lint_total\":");
+        sb_u64(sb, lens.lint_total);
+        sb_cstr(sb, ",\"fan_in\":");
+        sb_u64(sb, lens.fan_in);
+        sb_cstr(sb, ",\"fan_out\":");
+        sb_u64(sb, lens.fan_out);
+        sb_cstr(sb, ",\"repeat_kind\":");
+        sb_u64(sb, lens.repeat_kind);
+        sb_cstr(sb, ",\"repeat_total\":");
+        sb_u64(sb, lens.repeat_total);
+        sb_cstr(sb, ",\"repeat_tokens\":");
+        sb_u64(sb, lens.repeat_tokens);
+    }
     sb_char(sb, '}');
     return 1;
 }

@@ -9,7 +9,7 @@
 
 enum {
     TM_LINE_MAX_FILE_BYTES = 4 * 1024 * 1024,
-    TM_LINE_TOTAL_BYTES = 128 * 1024 * 1024,
+    TM_LINE_TOTAL_BYTES = 256 * 1024 * 1024,
     TM_LINE_MAX_FILES = 65536,
     TM_LINE_UNKNOWN = 0xffffffffu,
     TM_LENS_SCAN_CAP = 1024 * 1024,
@@ -58,6 +58,8 @@ typedef struct {
     /* Copies per-node lens data and summary maxima for the published scan. */
     i32 (*copy_lens)(TmLensNode *out, u32 cap, TmLensSummary *out_summary,
                      u64 *out_generation, i32 *out_running);
+    /* Single-node lens data lookup for the published scan; returns 1 on hit. */
+    i32 (*get_lens)(u32 node, TmLensNode *out);
     i32 (*running)(void);
 } LineCountAPI;
 

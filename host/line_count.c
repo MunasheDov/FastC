@@ -688,66 +688,92 @@ static void lc_job(const void *raw_req, void *user_ctx) {
     u64 budget = TM_LINE_TOTAL_BYTES;
     u32 files = 0;
     i32 aborted = 0;
-    for (u32 i = 1; i < count; ++i) {
-        if ((i & 31u) == 0u) {
-            if (__atomic_load_n(&g_lc_cancel, __ATOMIC_RELAXED)) {
-                aborted = 1;
-                break;
-            }
-            if (fs_index_api()->generation() != gen) {
-                aborted = 1;
-                break;
-            }
-        }
-        const FileIndexNode *node = &snap->nodes[i];
-        if (node->flags & (TM_NODE_DIR | TM_NODE_SYMLINK)) continue;
-        if (files >= (u32)TM_LINE_MAX_FILES || budget == 0) continue;
-        files++;
-        char rel[TM_INDEX_PATH_MAX];
-        if (!fs_index_node_path(snap, i, rel, sizeof(rel))) continue;
-        char name[256];
-        u32 nlen = node->name_len < sizeof(name) - 1 ? node->name_len : (u32)sizeof(name) - 1;
-        if (node->name_off + nlen <= snap->names_used) {
-            MemoryCopy(name, snap->names + node->name_off, nlen);
-        }
-        name[nlen] = '\0';
-        u64 file_size = node->bytes;
-        if (file_size == 0) {
-            g_lens_work[i].lint_checked = style_lint_classify_path(rel);
-            continue;
-        }
-        u64 read_cap = file_size < (u64)TM_LENS_SCAN_CAP ? file_size : (u64)TM_LENS_SCAN_CAP;
-        if (read_cap > budget) read_cap = budget;
-        if (read_cap == 0) continue;
-        char full[OS_PATH_MAX];
-        usize rlen = (usize)cstr_len(snap->root);
-        if (rlen > 0 && snap->root[rlen - 1] == '/') cstr_fmt(full, sizeof(full), "%s%s", snap->root, rel);
-        else cstr_fmt(full, sizeof(full), "%s/%s", snap->root, rel);
-        usize got = 0;
-        if (!os_file_read_prefix(full, g_lc_scan_buf, (usize)read_cap, &got, NULL) || got == 0) continue;
-        if (got >= budget) budget = 0;
-        else budget -= got;
-        u64 imports[LC_IMPORTS_MAX];
-        u8 import_count = 0;
-        lc_measure_buffer(g_lc_scan_buf, got, rel, name, &g_lens_work[i], imports, &import_count);
-        if (coupling_ready && import_count > 0) {
-            u32 resolved[LC_IMPORTS_MAX];
-            u32 resolved_count = 0;
-            for (u8 imp = 0; imp < import_count; ++imp) {
-                i32 target = lc_coupling_lookup(&coupling, snap, imports[imp], (i32)i);
-                if (target <= 0 || target >= (i32)count) continue;
-                i32 duplicate = 0;
-                for (u32 r = 0; r < resolved_count; ++r) {
-                    if (resolved[r] == (u32)target) {
-                        duplicate = 1;
-                        break;
-                    }
+    /* Source-like files are measured first so code-line folder rules stay
+     * accurate even in very large trees; the second pass covers other text. */
+    for (i32 pass = 0; pass < 2 && !aborted; ++pass) {
+        for (u32 i = 1; i < count; ++i) {
+            if ((i & 31u) == 0u) {
+                if (__atomic_load_n(&g_lc_cancel, __ATOMIC_RELAXED)) {
+                    aborted = 1;
+                    break;
                 }
-                if (duplicate) continue;
-                if (resolved_count < LC_IMPORTS_MAX) resolved[resolved_count++] = (u32)target;
-                g_lens_work[i].fan_out = lc_sat_add_u16(g_lens_work[i].fan_out, 1);
-                g_lens_work[(u32)target].fan_in =
-                    lc_sat_add_u16(g_lens_work[(u32)target].fan_in, 1);
+                if (fs_index_api()->generation() != gen) {
+                    aborted = 1;
+                    break;
+                }
+            }
+            const FileIndexNode *node = &snap->nodes[i];
+            if (node->flags & (TM_NODE_DIR | TM_NODE_SYMLINK)) continue;
+            char name[256];
+            u32 nlen = node->name_len < sizeof(name) - 1 ? node->name_len : (u32)sizeof(name) - 1;
+            if (node->name_off + nlen <= snap->names_used) {
+                MemoryCopy(name, snap->names + node->name_off, nlen);
+            }
+            name[nlen] = '\0';
+            i32 source_like = lc_classify_lang(name) != 0;
+            if ((pass == 0) != (source_like != 0)) continue;
+            if (files >= (u32)TM_LINE_MAX_FILES || budget == 0) continue;
+            files++;
+            char rel[TM_INDEX_PATH_MAX];
+            if (!fs_index_node_path(snap, i, rel, sizeof(rel))) continue;
+            u64 file_size = node->bytes;
+            if (file_size == 0) {
+                g_lens_work[i].lint_checked = style_lint_classify_path(rel);
+                continue;
+            }
+            u64 read_cap = file_size < (u64)TM_LENS_SCAN_CAP ? file_size : (u64)TM_LENS_SCAN_CAP;
+            u64 probe_len = read_cap < 4096u ? read_cap : 4096u;
+            if (probe_len > budget) continue;
+            char full[OS_PATH_MAX];
+            usize rlen = (usize)cstr_len(snap->root);
+            if (rlen > 0 && snap->root[rlen - 1] == '/') cstr_fmt(full, sizeof(full), "%s%s", snap->root, rel);
+            else cstr_fmt(full, sizeof(full), "%s/%s", snap->root, rel);
+            usize got = 0;
+            if (!os_file_read_prefix(full, g_lc_scan_buf, (usize)probe_len, &got, NULL) || got == 0) continue;
+            budget -= got;
+            i32 is_binary = 0;
+            for (usize p = 0; p < got; ++p) {
+                if (g_lc_scan_buf[p] == 0) {
+                    is_binary = 1;
+                    break;
+                }
+            }
+            if (is_binary) {
+                g_lens_work[i].binary = 1;
+                continue;
+            }
+            if (read_cap > got && budget > 0) {
+                u64 rest = read_cap - got;
+                if (rest > budget) rest = budget;
+                usize got_rest = 0;
+                if (os_file_read_range(full, (u64)got, g_lc_scan_buf + got, (usize)rest, &got_rest) &&
+                    got_rest > 0) {
+                    got += got_rest;
+                    budget -= got_rest;
+                }
+            }
+            u64 imports[LC_IMPORTS_MAX];
+            u8 import_count = 0;
+            lc_measure_buffer(g_lc_scan_buf, got, rel, name, &g_lens_work[i], imports, &import_count);
+            if (coupling_ready && import_count > 0) {
+                u32 resolved[LC_IMPORTS_MAX];
+                u32 resolved_count = 0;
+                for (u8 imp = 0; imp < import_count; ++imp) {
+                    i32 target = lc_coupling_lookup(&coupling, snap, imports[imp], (i32)i);
+                    if (target <= 0 || target >= (i32)count) continue;
+                    i32 duplicate = 0;
+                    for (u32 r = 0; r < resolved_count; ++r) {
+                        if (resolved[r] == (u32)target) {
+                            duplicate = 1;
+                            break;
+                        }
+                    }
+                    if (duplicate) continue;
+                    if (resolved_count < LC_IMPORTS_MAX) resolved[resolved_count++] = (u32)target;
+                    g_lens_work[i].fan_out = lc_sat_add_u16(g_lens_work[i].fan_out, 1);
+                    g_lens_work[(u32)target].fan_in =
+                        lc_sat_add_u16(g_lens_work[(u32)target].fan_in, 1);
+                }
             }
         }
     }
@@ -900,6 +926,18 @@ static i32 lc_copy_lens(TmLensNode *out, u32 cap, TmLensSummary *out_summary,
     return ok;
 }
 
+static i32 lc_get_lens(u32 node, TmLensNode *out) {
+    if (!out) return 0;
+    i32 ok = 0;
+    lc_lock();
+    if (g_lc_pub_gen != 0 && node < g_lc_pub_count) {
+        *out = g_lens_pub[node];
+        ok = 1;
+    }
+    lc_unlock();
+    return ok;
+}
+
 static i32 lc_needs_redraw(void) {
     i32 dirty = 0;
     lc_lock();
@@ -915,6 +953,7 @@ static LineCountAPI g_line_count_api = {
     .revision = lc_revision,
     .copy = lc_copy,
     .copy_lens = lc_copy_lens,
+    .get_lens = lc_get_lens,
     .running = lc_running,
 };
 
