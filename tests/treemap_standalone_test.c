@@ -137,6 +137,8 @@ int main(void) {
     const char *env_ctl[] = { env_state, env_sock, NULL };
 
     char out[8192];
+    u64 seed_before = 0;
+    u64 seed_after = 0;
     const char *q_status[] = { FASTC_TREEMAP_BIN, "query", "--root", root, "status", NULL };
     CHECK(run_cmd(q_status, env_query, out, sizeof(out)) == 0);
     CHECK(cstr_find(out, "\"ok\":true") != NULL);
@@ -450,6 +452,26 @@ int main(void) {
     CHECK(run_cmd(c_rescan, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(500);
 
+    /* Randomizing folder colors updates and persists the Directory lens seed. */
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    const char *seed_key = "\"dir_color_seed\":";
+    const char *seedp = cstr_find(out, seed_key);
+    CHECK(seedp != NULL);
+    seed_before = cstr_parse_u64_prefix(seedp + (usize)cstr_len(seed_key), 10, NULL);
+    const char *c_type_rand[] = { FASTC_TREEMAP_BIN, "ctl", "type", "randomize folder colors", NULL };
+    CHECK(run_cmd(c_ctrl_p, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_type_rand, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_pal_enter, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(350);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    seedp = cstr_find(out, seed_key);
+    CHECK(seedp != NULL);
+    seed_after = cstr_parse_u64_prefix(seedp + (usize)cstr_len(seed_key), 10, NULL);
+    CHECK(seed_after != 0);
+    CHECK(seed_after != seed_before);
+
     /* Code lines metric sizes by the original scanner's non-blank/non-comment
      * code-line count, omitting files and folders with zero code lines; Bins hides executables. */
     const char *c_root_lines[] = { FASTC_TREEMAP_BIN, "ctl", "root", lines_root, NULL };
@@ -658,6 +680,9 @@ int main(void) {
     CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
     CHECK(cstr_find(out, "\"root\":\"") != NULL);
     CHECK(cstr_find(out, subroot) != NULL);
+    seedp = cstr_find(out, "\"dir_color_seed\":");
+    CHECK(seedp != NULL);
+    CHECK(cstr_parse_u64_prefix(seedp + (usize)cstr_len("\"dir_color_seed\":"), 10, NULL) == seed_after);
     CHECK(run_cmd(c_quit, env_ctl, out, sizeof(out)) == 0);
     child_status = 0;
     if (!os_child_wait(pid, &child_status)) {

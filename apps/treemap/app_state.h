@@ -60,6 +60,7 @@ typedef struct {
     f32 chroma_boost;
     f32 split_ratio;
     f32 anim_speed;
+    u32 dir_color_seed;
 
     char last_root[TM_APP_PATH_MAX];
     i32 fav_count;

@@ -12,7 +12,7 @@
  * Linked only when an app declares `services = treemap, ...` in app.conf. */
 
 enum {
-    TM_SERVICES_API_VERSION = 3u,
+    TM_SERVICES_API_VERSION = 4u,
     TM_UI_STATE_PATH_MAX = 512,
     TM_BROWSE_MAX = 128,
     TM_BROWSE_NAME_MAX = 128,
@@ -45,6 +45,7 @@ typedef struct {
     i32 ui_git_repo;
     i32 theme;
     i32 theme_preview;
+    u32 dir_color_seed;
     i32 hidden_count;
     i32 hide_wrappers;
     i32 hide_binaries;

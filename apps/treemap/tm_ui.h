@@ -897,7 +897,7 @@ static void tm_canvas_draw(App *app, DrawRect bounds, void *data) {
         path[0] = '\0';
         tm_node_path(svc, snap, node, path, sizeof(path));
         i32 is_dir = (snap->nodes[node].flags & TM_NODE_DIR) != 0;
-        tm_ensure_node_colors(st, lens_eff, snap, node, t->depth);
+        tm_ensure_node_colors(svc, st, lens_eff, snap, node, t->depth);
         DrawColor body = g_node_body[node];
         DrawColor hdr = g_node_hdr[node];
         DrawColor border = g_node_border[node];
@@ -2117,7 +2117,7 @@ static void tm_ui_confirm_modal(App *app, AppState *st, const TreemapServices *s
 static void tm_ui_options_modal(App *app, AppState *st, u64 now_ms) {
     const UITheme *th = ui_theme();
     b32 open = 1;
-    if (!ui_modal_begin(app, "tm_options_modal", 470.0f, 610.0f, "Options", &open)) {
+    if (!ui_modal_begin(app, "tm_options_modal", 470.0f, 640.0f, "Options", &open)) {
         st->modal = TM_MODAL_NONE;
         ui_focus(app, NULL);
         return;
@@ -2191,6 +2191,29 @@ static void tm_ui_options_modal(App *app, AppState *st, u64 now_ms) {
     mdd->tooltip = "Area proportional to bytes, file count, or code lines (live preview)";
     if (st->metric != old_metric) {
         st->metric_preview = st->metric;
+        changed = 1;
+    }
+    ui_end(app);
+
+    UIWidget *rcol = ui_row(app, "tm_opt_r_dircolors");
+    rcol->width = ui_fill();
+    rcol->height = ui_px(row_h);
+    rcol->padding = 0.0f;
+    rcol->gap = 8.0f;
+    ui_begin(app, rcol);
+    UIWidget *lcol = ui_label(app, "tm_opt_l_dircolors", "Folder colors");
+    lcol->width = ui_px(lbl_w);
+    lcol->height = ui_fill();
+    lcol->color = th->text_muted;
+    UIWidget *randb = ui_button(app, "tm_opt_dirrand", "Randomize");
+    ui_apply_role(randb, UI_ROLE_SECONDARY);
+    randb->width = ui_px(120.0f);
+    randb->height = ui_px(26.0f);
+    randb->tooltip = "Assign new stable random hues to folders in the Directory lens";
+    if (ui_clicked(app, randb)) {
+        undo_push(app, &st->dir_color_seed, sizeof(st->dir_color_seed));
+        st->dir_color_seed = tm_next_dir_color_seed(st->dir_color_seed, now_ms);
+        undo_commit(app);
         changed = 1;
     }
     ui_end(app);
@@ -3043,6 +3066,7 @@ typedef struct {
     f32 chroma_boost;
     f32 split_ratio;
     f32 anim_speed;
+    u32 dir_color_seed;
 } TmStateSnap;
 
 static TmStateSnap g_state_snap;
@@ -3064,6 +3088,7 @@ static void tm_state_snap_take(const AppState *st) {
     g_state_snap.chroma_boost = st->chroma_boost;
     g_state_snap.split_ratio = st->split_ratio;
     g_state_snap.anim_speed = st->anim_speed;
+    g_state_snap.dir_color_seed = st->dir_color_seed;
 }
 
 static i32 tm_state_snap_changed(const AppState *st) {
@@ -3075,7 +3100,8 @@ static i32 tm_state_snap_changed(const AppState *st) {
         st->hide_binaries != g_state_snap.hide_binaries ||
         st->hidden_count != g_state_snap.hidden_count ||
         st->git_diff_style != g_state_snap.git_diff_style ||
-        st->git_diff_log_scale != g_state_snap.git_diff_log_scale) return 1;
+        st->git_diff_log_scale != g_state_snap.git_diff_log_scale ||
+        st->dir_color_seed != g_state_snap.dir_color_seed) return 1;
     if (!MemoryMatch(st->hidden_paths, g_state_snap.hidden_paths, sizeof(st->hidden_paths))) return 1;
     if (f32_abs(st->git_diff_intensity - g_state_snap.git_diff_intensity) > 0.0001f ||
         f32_abs(st->git_diff_center_hue - g_state_snap.git_diff_center_hue) > 0.01f ||
@@ -3198,6 +3224,7 @@ static void tm_ui_frame(App *app, AppState *st) {
         ui.ui_git_repo = st->git_repo ? 1 : 0;
         ui.theme = st->theme_idx;
         ui.theme_preview = st->theme_preview;
+        ui.dir_color_seed = st->dir_color_seed;
         ui.hidden_count = st->hidden_count;
         ui.hide_wrappers = st->hide_wrappers;
         ui.hide_binaries = st->hide_binaries;

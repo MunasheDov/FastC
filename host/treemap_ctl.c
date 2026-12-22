@@ -866,6 +866,8 @@ static void ctl_cmd_status(StrBuf *sb) {
         sb_u64(sb, (u64)(ui.theme >= 0 ? ui.theme : 0));
         j_key(sb, "theme_preview");
         sb_u64(sb, (u64)(ui.theme_preview >= 0 ? ui.theme_preview : 0));
+        j_key(sb, "dir_color_seed");
+        sb_u64(sb, (u64)ui.dir_color_seed);
         j_key(sb, "hidden_count");
         sb_u64(sb, (u64)(ui.hidden_count >= 0 ? ui.hidden_count : 0));
         j_key(sb, "hide_wrappers");
