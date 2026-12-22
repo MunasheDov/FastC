@@ -464,11 +464,14 @@ int main(void) {
     CHECK(run_cmd(c_type_rand, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(300);
     CHECK(run_cmd(c_pal_enter, env_ctl, out, sizeof(out)) == 0);
-    os_sleep_ms(350);
-    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
-    seedp = cstr_find(out, seed_key);
-    CHECK(seedp != NULL);
-    seed_after = cstr_parse_u64_prefix(seedp + (usize)cstr_len(seed_key), 10, NULL);
+    for (i32 spin = 0; spin < 80; ++spin) {
+        os_sleep_ms(25);
+        CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+        seedp = cstr_find(out, seed_key);
+        if (!seedp) continue;
+        seed_after = cstr_parse_u64_prefix(seedp + (usize)cstr_len(seed_key), 10, NULL);
+        if (seed_after != 0 && seed_after != seed_before) break;
+    }
     CHECK(seed_after != 0);
     CHECK(seed_after != seed_before);
 
@@ -566,8 +569,7 @@ int main(void) {
     os_sleep_ms(400);
     CHECK(run_cmd(c_zoom_repo, env_ctl, out, sizeof(out)) == 0);
     CHECK(wait_ctl_has(env_ctl, c_status, "\"ui_git_repo\":true", 2500) != 0);
-    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
-    CHECK(cstr_find(out, "\"git_modified\":1") != NULL);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"git_modified\":1", 2500) != 0);
     CHECK(run_cmd(c_root_back, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(400);
     const char *c_root_nested_repo[] = { FASTC_TREEMAP_BIN, "ctl", "root", nested_repo, NULL };
@@ -677,12 +679,20 @@ int main(void) {
     pid = os_child_spawn(last_argv, env_query, NULL, NULL, spawn_err, sizeof(spawn_err));
     CHECK(pid > 0);
     CHECK(wait_for_file(sock, 4000) != 0);
-    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    i32 restored_seed = 0;
+    for (i32 spin = 0; spin < 80; ++spin) {
+        os_sleep_ms(25);
+        if (run_cmd(c_status, env_ctl, out, sizeof(out)) != 0) continue;
+        seedp = cstr_find(out, "\"dir_color_seed\":");
+        if (!seedp) continue;
+        if (cstr_parse_u64_prefix(seedp + (usize)cstr_len("\"dir_color_seed\":"), 10, NULL) == seed_after) {
+            restored_seed = 1;
+            break;
+        }
+    }
+    CHECK(restored_seed != 0);
     CHECK(cstr_find(out, "\"root\":\"") != NULL);
     CHECK(cstr_find(out, subroot) != NULL);
-    seedp = cstr_find(out, "\"dir_color_seed\":");
-    CHECK(seedp != NULL);
-    CHECK(cstr_parse_u64_prefix(seedp + (usize)cstr_len("\"dir_color_seed\":"), 10, NULL) == seed_after);
     CHECK(run_cmd(c_quit, env_ctl, out, sizeof(out)) == 0);
     child_status = 0;
     if (!os_child_wait(pid, &child_status)) {
