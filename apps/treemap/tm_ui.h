@@ -712,6 +712,11 @@ static void tm_ui_shortcuts(App *app, AppState *st, const TreemapServices *svc, 
     if (ui_has_text_focus(app)) return;
     i32 ctrl = (in->modifiers & MODIFIER_CTRL) != 0;
     i32 alt = (in->modifiers & MODIFIER_ALT) != 0;
+    if (alt && key_went_down(in, KEY_UP)) {
+        tm_go_up(app, st, svc, now_ms);
+        st->preview_req_valid = 0;
+        return;
+    }
     if (key_went_down(in, KEY_ESCAPE)) {
         if (st->find_open) {
             st->find_open = 0;
@@ -1061,6 +1066,22 @@ static void tm_ui_toolbar(App *app, AppState *st, const TreemapServices *svc,
     fwd->height = ui_px(30.0f);
     tm_ui_disable(fwd, blocked || st->nav_pos + 1 >= st->nav_len);
     if (tm_ui_clicked(app, st, fwd) && st->nav_pos + 1 < st->nav_len) tm_nav_forward(st);
+
+    i32 can_up = st->zoom_path[0] != 0;
+    if (!can_up && st->root[0]) {
+        char up_parent[TM_APP_PATH_MAX];
+        tm_browse_parent(st->root, up_parent, sizeof(up_parent));
+        can_up = up_parent[0] && !cstr_eq(up_parent, st->root);
+    }
+    UIWidget *up = ui_icon_button(app, "tm_up", UI_ICON_CHEVRON_UP, UI_ROLE_QUIET,
+                                  "Up one level (Alt+Up)");
+    up->width = ui_px(30.0f);
+    up->height = ui_px(30.0f);
+    tm_ui_disable(up, blocked || !can_up);
+    if (tm_ui_clicked(app, st, up) && can_up) {
+        tm_go_up(app, st, svc, tm_now_ms(&app->input));
+        st->preview_req_valid = 0;
+    }
 
     char crumb[640];
     tm_ui_status_buf(st, snap, crumb, sizeof(crumb));
@@ -2424,6 +2445,7 @@ static void tm_ui_modal(App *app, AppState *st, const TreemapServices *svc, u64 
     } else if (st->modal == TM_MODAL_HELP) {
         static const UIKeybindEntry entries[] = {
             { "Click", "Open file; folder header or double-click folder zooms; mouse Back returns" },
+            { "Alt+Up / Up button", "Go up one folder level (leaves zoom, or opens the parent of the root)" },
             { "Double-click", "Run executable in viewer" },
             { "Ctrl+F / /", "Find files and tiles" },
             { "Ctrl+P / Ctrl+K", "Command palette and quick open" },

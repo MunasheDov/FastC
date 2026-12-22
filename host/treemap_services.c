@@ -358,6 +358,7 @@ static i32 svc_needs_redraw(void) {
     if (fs_index_api()->needs_redraw()) dirty = 1;
     if (file_ops_needs_redraw()) dirty = 1;
     if (line_count_needs_redraw()) dirty = 1;
+    preview_poll();
     if (preview_needs_redraw()) dirty = 1;
     if (treemap_ctl_needs_redraw()) dirty = 1;
     if (g_browse_worker && os_worker_busy(g_browse_worker)) dirty = 1;

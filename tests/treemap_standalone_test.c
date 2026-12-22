@@ -268,9 +268,12 @@ int main(void) {
     os_sleep_ms(350);
     CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
     CHECK(cstr_find(out, "\"zoom\":\"dirA\"") != NULL);
-    const char *c_zoom_root[] = { FASTC_TREEMAP_BIN, "ctl", "zoom", "root", NULL };
-    CHECK(run_cmd(c_zoom_root, env_ctl, out, sizeof(out)) == 0);
+    /* The Up button beside the path leaves the zoom level. */
+    const char *c_up_btn[] = { FASTC_TREEMAP_BIN, "ctl", "click", "89", "22", NULL };
+    CHECK(run_cmd(c_up_btn, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(350);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"zoom\":\"\"") != NULL);
     const char *c_hover_body[] = { FASTC_TREEMAP_BIN, "ctl", "hover", "200", "300", NULL };
     CHECK(run_cmd(c_hover_body, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(250);
@@ -533,6 +536,29 @@ int main(void) {
     CHECK(wait_ctl_has(env_ctl, c_status, "\"ui_git_repo\":true", 2500) != 0);
     CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
     CHECK(cstr_find(out, "\"git_modified\":1") != NULL);
+    CHECK(run_cmd(c_root_back, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(400);
+    const char *c_root_nested_repo[] = { FASTC_TREEMAP_BIN, "ctl", "root", nested_repo, NULL };
+    CHECK(run_cmd(c_root_nested_repo, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(400);
+    CHECK(run_cmd(c_up_btn, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(400);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, git_parent) != NULL);
+    CHECK(run_cmd(c_root_back, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(400);
+
+    /* External working-tree edits refresh the Git lens live without a manual rescan. */
+    const char *c_root_git[] = { FASTC_TREEMAP_BIN, "ctl", "root", git_root, NULL };
+    CHECK(run_cmd(c_root_git, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(500);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"git_modified\":1") != NULL);
+    cstr_fmt(path, sizeof(path), "%s/root.txt", git_root);
+    CHECK(os_file_write_all(path, "a\nb\n", 4));
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"git_modified\":0", 4500) != 0);
+    CHECK(os_file_write_all(path, "a\nb\nc\n", 6));
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"git_modified\":1", 4500) != 0);
     CHECK(run_cmd(c_root_back, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(400);
 

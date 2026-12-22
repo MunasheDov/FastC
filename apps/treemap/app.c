@@ -1501,6 +1501,36 @@ static i32 tm_open_root(AppState *st, const TreemapServices *svc, const char *pa
     return 1;
 }
 
+static void tm_browse_parent(const char *path, char *out, u32 cap);
+
+static void tm_go_up(App *app, AppState *st, const TreemapServices *svc, u64 now) {
+    (void)app;
+    if (!st) return;
+    if (st->zoom_path[0]) {
+        const char *p = st->zoom_path;
+        const char *slash = cstr_find_last_char(p, '/');
+        if (slash && slash > p) {
+            char up[TM_APP_PATH_MAX];
+            usize n = (usize)(slash - p);
+            if (n >= sizeof(up)) n = sizeof(up) - 1;
+            MemoryCopy(up, p, n);
+            up[n] = '\0';
+            tm_nav_enter(st, up);
+        } else {
+            tm_nav_enter(st, "");
+        }
+        return;
+    }
+    if (!st->root[0]) return;
+    char parent[TM_APP_PATH_MAX];
+    tm_browse_parent(st->root, parent, sizeof(parent));
+    if (parent[0] && !cstr_eq(parent, st->root)) {
+        if (!tm_open_root(st, svc, parent, now)) {
+            tm_set_toast(st, now, "Unable to open parent folder");
+        }
+    }
+}
+
 /* ---- Layout build and animation ---- */
 static DrawColor tm_theme_text_on(const DrawColor fill) {
     u32 lum = (u32)fill.r * 54u + (u32)fill.g * 183u + (u32)fill.b * 19u;
@@ -1972,20 +2002,7 @@ static void tm_execute_cmd(App *app, AppState *st, const TreemapServices *svc, i
         return;
     }
     if (id == TM_CFG_PARENT) {
-        if (st->zoom_path[0]) {
-            const char *p = st->zoom_path;
-            const char *slash = cstr_find_last_char(p, '/');
-            if (slash && slash > p) {
-                char up[TM_APP_PATH_MAX];
-                usize n = (usize)(slash - p);
-                if (n >= sizeof(up)) n = sizeof(up) - 1;
-                MemoryCopy(up, p, n);
-                up[n] = '\0';
-                tm_nav_enter(st, up);
-            } else {
-                tm_nav_enter(st, "");
-            }
-        }
+        tm_go_up(app, st, svc, now);
         return;
     }
     if (id == TM_CFG_METRIC_BYTES || id == TM_CFG_METRIC_FILES || id == TM_CFG_METRIC_LINES) {

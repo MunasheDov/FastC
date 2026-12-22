@@ -1,5 +1,6 @@
 #include "preview.h"
 #include "os.h"
+#include "fs_index.h"
 #include "image_decode.h"
 #include "binary_info.h"
 #include "treemap_format.h"
@@ -54,8 +55,10 @@ typedef struct {
     volatile u64 repo_token;
     volatile i32 repo_state;
     volatile i32 repo_pending;
+    i32 repo_probed;
     char repo_branch[64];
     char git_scope[TM_INDEX_PATH_MAX];
+    u64 last_repo_poll_ms;
     PrevImage images[PV_IMAGE_RING];
     u32 next_image_id;
     u32 image_head;
@@ -88,6 +91,7 @@ static u32 g_git_paths_used;
 static TmGitSummary g_git_sum;
 static u64 g_git_revision;
 static u32 g_git_entry_count;
+static u64 g_git_fingerprint;
 
 static void pv_lock(void);
 static void pv_unlock(void);
@@ -210,6 +214,35 @@ static u32 git_app_rel_path(const char *scope, const char *prefix, const char *p
     MemoryCopy(out + slen + 1, rel, rlen);
     out[slen + 1 + rlen] = '\0';
     return (u32)(slen + 1 + rlen);
+}
+
+static u64 pv_git_fingerprint(const PvGitEntry *tab, const char *paths, u32 used, u32 count,
+                              const TmGitSummary *sum) {
+    u64 h = FNV1A_64_OFFSET;
+    h = fnv1a_bytes(h, &count, sizeof(count));
+    if (sum) {
+        h = fnv1a_bytes(h, &sum->modified, sizeof(sum->modified));
+        h = fnv1a_bytes(h, &sum->added, sizeof(sum->added));
+        h = fnv1a_bytes(h, &sum->untracked, sizeof(sum->untracked));
+        h = fnv1a_bytes(h, &sum->conflict, sizeof(sum->conflict));
+        h = fnv1a_bytes(h, &sum->max_diff, sizeof(sum->max_diff));
+        h = fnv1a_bytes(h, &sum->max_commits, sizeof(sum->max_commits));
+        h = fnv1a_bytes(h, &sum->truncated, sizeof(sum->truncated));
+    }
+    for (u32 i = 0; i < PV_GIT_TABLE_CAP; ++i) {
+        const PvGitEntry *e = &tab[i];
+        if (!e->used) continue;
+        h = fnv1a_bytes(h, &e->hash, sizeof(e->hash));
+        h = fnv1a_bytes(h, &e->status, sizeof(e->status));
+        h = fnv1a_bytes(h, &e->added, sizeof(e->added));
+        h = fnv1a_bytes(h, &e->deleted, sizeof(e->deleted));
+        h = fnv1a_bytes(h, &e->commits, sizeof(e->commits));
+        h = fnv1a_bytes(h, &e->last_commit, sizeof(e->last_commit));
+        if (e->path_off + e->path_len <= used) {
+            h = fnv1a_bytes(h, paths + e->path_off, e->path_len);
+        }
+    }
+    return h ? h : 1ULL;
 }
 
 static void pv_git_build_snapshot(const char *git_cwd, const char *scope, u64 token,
@@ -356,21 +389,30 @@ static void pv_git_build_snapshot(const char *git_cwd, const char *scope, u64 to
     }
     os_mem_free(log_buf);
     sum.now = (u32)os_wall_unix_sec();
-
+    u64 fp = pv_git_fingerprint(tab, paths, used, count, &sum);
+    i32 changed = 0;
     pv_lock();
-    if (__atomic_load_n(&g_prev.repo_token, __ATOMIC_RELAXED) == token) {
+    if (__atomic_load_n(&g_prev.repo_token, __ATOMIC_RELAXED) == token &&
+        (g_git_entry_count != count || g_git_fingerprint != fp)) {
         MemoryCopy(g_git_tab, tab, sizeof(g_git_tab));
         MemoryCopy(g_git_paths, paths, used ? used : 1);
         g_git_paths_used = used;
         g_git_entry_count = count;
+        g_git_fingerprint = fp;
         g_git_sum = sum;
         g_git_revision++;
         if (g_git_revision == 0) g_git_revision = 1;
         g_prev.dirty = 1;
+        changed = 1;
+    } else if (__atomic_load_n(&g_prev.repo_token, __ATOMIC_RELAXED) == token) {
+        g_git_sum.now = sum.now;
     }
     pv_unlock();
     os_mem_free(tab);
     os_mem_free(paths);
+    if (changed && fs_index_api()->request_rescan) {
+        fs_index_api()->request_rescan();
+    }
 }
 
 static void pv_lock(void) {
@@ -900,34 +942,50 @@ static void pv_repo_probe_thread(void *arg) {
         }
     }
     os_mem_free(buf);
+    i32 state_changed = 0;
+    i32 first_probe = 0;
     pv_lock();
     i32 current = (g_prev.repo_token == token) ? 1 : 0;
     if (current) {
-        g_prev.repo_state = state;
-        cstr_fmt(g_prev.repo_branch, sizeof(g_prev.repo_branch), "%s", branch);
-        g_prev.dirty = 1;
+        first_probe = !g_prev.repo_probed;
+        g_prev.repo_probed = 1;
+        if (g_prev.repo_state != state) {
+            g_prev.repo_state = state;
+            state_changed = 1;
+        }
+        if (!cstr_eq(g_prev.repo_branch, branch)) {
+            cstr_fmt(g_prev.repo_branch, sizeof(g_prev.repo_branch), "%s", branch);
+            state_changed = 1;
+        }
+        if (state_changed || first_probe) g_prev.dirty = 1;
     }
     pv_unlock();
     if (!current) return;
     if (state) {
         pv_git_build_snapshot(git_cwd, scope, token, prefix);
         pv_lock();
-        if (g_prev.repo_token == token) {
-            g_prev.repo_pending = 0;
-            g_prev.dirty = 1;
-        }
+        if (g_prev.repo_token == token) g_prev.repo_pending = 0;
         pv_unlock();
     } else {
         pv_lock();
         if (g_prev.repo_token == token) {
+            i32 changed = state_changed || first_probe || g_prev.repo_state != 0 ||
+                          g_git_entry_count != 0 || g_git_paths_used != 0 ||
+                          g_git_fingerprint != 0 || g_prev.repo_branch[0] != '\0';
+            g_prev.repo_state = 0;
+            g_prev.repo_branch[0] = '\0';
             MemoryZero(g_git_tab, sizeof(g_git_tab));
             g_git_paths_used = 0;
             g_git_entry_count = 0;
+            g_git_fingerprint = 0;
             MemoryZeroStruct(&g_git_sum);
-            g_git_revision++;
-            if (g_git_revision == 0) g_git_revision = 1;
+            if (changed) {
+                g_git_revision++;
+                if (g_git_revision == 0) g_git_revision = 1;
+                g_prev.dirty = 1;
+            }
+            g_prev.repo_probed = 1;
             g_prev.repo_pending = 0;
-            g_prev.dirty = 1;
         }
         pv_unlock();
     }
@@ -958,15 +1016,18 @@ static void pv_set_git_scope(const char *rel_scope) {
     __atomic_store_n(&g_prev.repo_token, token, __ATOMIC_RELAXED);
     g_prev.repo_state = 0;
     g_prev.repo_branch[0] = '\0';
+    g_prev.repo_probed = 0;
     have_root = (g_prev.root_valid && g_prev.root[0]) ? 1 : 0;
     g_prev.repo_pending = have_root;
     MemoryZero(g_git_tab, sizeof(g_git_tab));
     g_git_paths_used = 0;
     g_git_entry_count = 0;
+    g_git_fingerprint = 0;
     MemoryZeroStruct(&g_git_sum);
     g_git_revision++;
     if (g_git_revision == 0) g_git_revision = 1;
     g_prev.dirty = 1;
+    g_prev.last_repo_poll_ms = os_now_ms();
     pv_unlock();
     if (have_root && !os_thread_spawn_detached(pv_repo_probe_thread, (void *)(uptr)token)) {
         pv_lock();
@@ -985,10 +1046,13 @@ static void pv_set_root(const char *root) {
     g_prev.repo_state = 0;
     g_prev.repo_branch[0] = '\0';
     g_prev.git_scope[0] = '\0';
+    g_prev.repo_probed = 0;
     g_prev.repo_pending = (root && root[0]) ? 1 : 0;
+    g_prev.last_repo_poll_ms = os_now_ms();
     MemoryZero(g_git_tab, sizeof(g_git_tab));
     g_git_paths_used = 0;
     g_git_entry_count = 0;
+    g_git_fingerprint = 0;
     MemoryZeroStruct(&g_git_sum);
     g_git_revision++;
     if (g_git_revision == 0) g_git_revision = 1;
@@ -1103,8 +1167,33 @@ static void pv_git_refresh(void) {
     token = ++g_prev.repo_token;
     __atomic_store_n(&g_prev.repo_token, token, __ATOMIC_RELAXED);
     g_prev.repo_pending = 1;
+    g_prev.last_repo_poll_ms = os_now_ms();
     pv_unlock();
     if (!os_thread_spawn_detached(pv_repo_probe_thread, (void *)(uptr)(u64)token)) {
+        pv_lock();
+        if (g_prev.repo_token == token) g_prev.repo_pending = 0;
+        pv_unlock();
+    }
+}
+
+static void pv_poll(void) {
+    if (!g_prev.mu) return;
+    u64 now = (u64)os_now_ms();
+    u64 token = 0;
+    i32 spawn = 0;
+    pv_lock();
+    if (g_prev.root_valid && g_prev.root[0] && !g_prev.repo_pending) {
+        u64 interval = g_prev.repo_state ? 1200u : 4000u;
+        if (g_prev.last_repo_poll_ms == 0 || now - g_prev.last_repo_poll_ms >= interval) {
+            token = ++g_prev.repo_token;
+            __atomic_store_n(&g_prev.repo_token, token, __ATOMIC_RELAXED);
+            g_prev.repo_pending = 1;
+            g_prev.last_repo_poll_ms = now;
+            spawn = 1;
+        }
+    }
+    pv_unlock();
+    if (spawn && !os_thread_spawn_detached(pv_repo_probe_thread, (void *)(uptr)(u64)token)) {
         pv_lock();
         if (g_prev.repo_token == token) g_prev.repo_pending = 0;
         pv_unlock();
@@ -1202,4 +1291,8 @@ i32 preview_needs_redraw(void) {
 
 i32 preview_repo_busy(void) {
     return pv_repo_busy();
+}
+
+void preview_poll(void) {
+    pv_poll();
 }
