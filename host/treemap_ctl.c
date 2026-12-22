@@ -800,6 +800,9 @@ static void ctl_cmd_status(StrBuf *sb) {
     j_bool(sb, repo);
     j_key(sb, "git_branch");
     j_quote(sb, branch);
+    TmGitSummary git_sum;
+    MemoryZeroStruct(&git_sum);
+    i32 has_git_sum = (pv->git_summary && pv->git_summary(&git_sum)) ? 1 : 0;
     const PreviewSnapshot *pv_snap = pv->acquire();
     if (pv_snap) {
         j_key(sb, "preview_state");
@@ -844,15 +847,15 @@ static void ctl_cmd_status(StrBuf *sb) {
         j_key(sb, "hide_binaries");
         j_bool(sb, ui.hide_binaries != 0);
         j_key(sb, "git_modified");
-        sb_u64(sb, (u64)(ui.git_modified >= 0 ? ui.git_modified : 0));
+        sb_u64(sb, (u64)(has_git_sum ? git_sum.modified : (u32)(ui.git_modified > 0 ? ui.git_modified : 0)));
         j_key(sb, "git_added");
-        sb_u64(sb, (u64)(ui.git_added >= 0 ? ui.git_added : 0));
+        sb_u64(sb, (u64)(has_git_sum ? git_sum.added : (u32)(ui.git_added > 0 ? ui.git_added : 0)));
         j_key(sb, "git_untracked");
-        sb_u64(sb, (u64)(ui.git_untracked >= 0 ? ui.git_untracked : 0));
+        sb_u64(sb, (u64)(has_git_sum ? git_sum.untracked : (u32)(ui.git_untracked > 0 ? ui.git_untracked : 0)));
         j_key(sb, "git_conflict");
-        sb_u64(sb, (u64)(ui.git_conflict >= 0 ? ui.git_conflict : 0));
+        sb_u64(sb, (u64)(has_git_sum ? git_sum.conflict : (u32)(ui.git_conflict > 0 ? ui.git_conflict : 0)));
         j_key(sb, "git_max_diff");
-        sb_u64(sb, (u64)(ui.git_max_diff >= 0 ? ui.git_max_diff : 0));
+        sb_u64(sb, (u64)(has_git_sum ? git_sum.max_diff : (u32)(ui.git_max_diff > 0 ? ui.git_max_diff : 0)));
         j_key(sb, "preview_enabled");
         j_bool(sb, ui.preview_enabled != 0);
         j_key(sb, "viewer_open");
@@ -1671,13 +1674,16 @@ static i32 ctl_query_main(i32 argc, char **argv) {
     }
     fs_index_init("treemap");
     file_ops_init("treemap");
+    preview_init();
     if (!fs_index_api()->set_root(root)) {
         const char *msg = "{\"ok\":false,\"code\":\"invalid_root\",\"error\":\"cannot open root directory\"}\n";
         os_stdout_write(msg, (usize)cstr_len(msg));
+        preview_shutdown();
         file_ops_shutdown();
         fs_index_shutdown();
         return 1;
     }
+    preview_set_root(fs_index_current_root());
     i32 ready = ctl_query_wait_ready((u32)wait_ms);
     file_ops_set_root(fs_index_current_root());
     if (!ready) {
@@ -1690,13 +1696,19 @@ static i32 ctl_query_main(i32 argc, char **argv) {
         if (snap) fs_index_api()->release(snap);
         os_stdout_write(line, (usize)cstr_len(line));
         os_stdout_write("\n", 1);
+        preview_shutdown();
         file_ops_shutdown();
         fs_index_shutdown();
         return 1;
     }
     if (sb.len == 0) sb_cstr(&sb, "status");
+    if (cstr_starts_with(line, "status")) {
+        i64 repo_deadline = os_now_ms() + 5000;
+        while (preview_repo_busy() && os_now_ms() < repo_deadline) os_sleep_ms(5);
+    }
     char *reply = (char *)os_mem_alloc(CTL_REPLY_MAX);
     if (!reply) {
+        preview_shutdown();
         file_ops_shutdown();
         fs_index_shutdown();
         return 1;
@@ -1706,6 +1718,7 @@ static i32 ctl_query_main(i32 argc, char **argv) {
     os_stdout_write("\n", 1);
     i32 rc = cstr_find(reply, "\"ok\":true") ? 0 : 1;
     os_mem_free(reply);
+    preview_shutdown();
     file_ops_shutdown();
     fs_index_shutdown();
     return rc;

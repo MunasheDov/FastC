@@ -69,6 +69,31 @@ int main(void) {
     CHECK(write_lines(path, 5) != 0);
     CHECK(os_file_make_executable(path) != 0);
 
+    char git_root[OS_PATH_MAX];
+    if (!os_temp_dir_create("tm-standalone-git", git_root, sizeof(git_root))) return 1;
+    char git_sub[OS_PATH_MAX];
+    cstr_fmt(git_sub, sizeof(git_sub), "%s/src", git_root);
+    CHECK(os_dir_ensure(git_sub) != 0);
+    cstr_fmt(path, sizeof(path), "%s/root.txt", git_root);
+    CHECK(os_file_write_all(path, "a\nb\n", 4));
+    cstr_fmt(path, sizeof(path), "%s/a.txt", git_sub);
+    CHECK(os_file_write_all(path, "x\ny\n", 4));
+    {
+        char gtmp[256];
+        const char *g_init[] = { "git", "-C", git_root, "init", "-q", NULL };
+        const char *g_email[] = { "git", "-C", git_root, "config", "user.email", "tm@example.invalid", NULL };
+        const char *g_name[] = { "git", "-C", git_root, "config", "user.name", "Treemap Test", NULL };
+        const char *g_add[] = { "git", "-C", git_root, "add", ".", NULL };
+        const char *g_commit[] = { "git", "-C", git_root, "commit", "-q", "-m", "init", NULL };
+        CHECK(run_cmd(g_init, NULL, gtmp, sizeof(gtmp)) == 0);
+        CHECK(run_cmd(g_email, NULL, gtmp, sizeof(gtmp)) == 0);
+        CHECK(run_cmd(g_name, NULL, gtmp, sizeof(gtmp)) == 0);
+        CHECK(run_cmd(g_add, NULL, gtmp, sizeof(gtmp)) == 0);
+        CHECK(run_cmd(g_commit, NULL, gtmp, sizeof(gtmp)) == 0);
+    }
+    cstr_fmt(path, sizeof(path), "%s/root.txt", git_root);
+    CHECK(os_file_write_all(path, "a\nb\nc\n", 6));
+
     char sub[OS_PATH_MAX];
     cstr_fmt(sub, sizeof(sub), "%s/sub", root);
     CHECK(os_dir_ensure(sub) != 0);
@@ -108,6 +133,18 @@ int main(void) {
     const char *q_read[] = { FASTC_TREEMAP_BIN, "query", "--root", root, "read", "a.txt", NULL };
     CHECK(run_cmd(q_read, env_query, out, sizeof(out)) == 0);
     CHECK(cstr_find(out, "hello treemap") != NULL);
+
+    /* Query-mode status detects Git at the repo root and in subdirectories. */
+    {
+        const char *q_git[] = { FASTC_TREEMAP_BIN, "query", "--root", git_root, "status", NULL };
+        CHECK(run_cmd(q_git, env_query, out, sizeof(out)) == 0);
+        CHECK(cstr_find(out, "\"git_repo\":true") != NULL);
+        CHECK(cstr_find(out, "\"git_modified\":1") != NULL);
+        const char *q_git_sub[] = { FASTC_TREEMAP_BIN, "query", "--root", git_sub, "status", NULL };
+        CHECK(run_cmd(q_git_sub, env_query, out, sizeof(out)) == 0);
+        CHECK(cstr_find(out, "\"git_repo\":true") != NULL);
+        CHECK(cstr_find(out, "\"git_modified\":0") != NULL);
+    }
 
     const char *q_mkdir[] = { FASTC_TREEMAP_BIN, "query", "--root", root, "mkdir", "made", NULL };
     CHECK(run_cmd(q_mkdir, env_query, out, sizeof(out)) == 0);
@@ -560,6 +597,7 @@ int main(void) {
 
     os_dir_remove_tree(fresh_state);
     os_dir_remove_tree(app_state);
+    os_dir_remove_tree(git_root);
     os_dir_remove_tree(lines_root);
     os_dir_remove_tree(root);
     os_dir_remove_tree(state_home);

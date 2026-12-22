@@ -53,6 +53,7 @@ typedef struct {
     i32 dirty;
     volatile u64 repo_token;
     volatile i32 repo_state;
+    volatile i32 repo_pending;
     char repo_branch[64];
     PrevImage images[PV_IMAGE_RING];
     u32 next_image_id;
@@ -179,7 +180,18 @@ static u8 git_status_from_xy(u8 x, u8 y) {
     return TM_GIT_MODIFIED;
 }
 
-static void pv_git_build_snapshot(const char *root, u64 token) {
+static u32 git_rel_under_prefix(const char *prefix, const char *path, u32 len,
+                                const char **out) {
+    if (out) *out = path;
+    if (!prefix || !prefix[0]) return len;
+    usize plen = (usize)cstr_len(prefix);
+    if (plen == 0 || plen > (usize)len) return 0;
+    if (!MemoryMatch(path, prefix, plen)) return 0;
+    if (out) *out = path + plen;
+    return len - (u32)plen;
+}
+
+static void pv_git_build_snapshot(const char *root, u64 token, const char *prefix) {
     PvGitEntry *tab = (PvGitEntry *)os_mem_calloc(PV_GIT_TABLE_CAP, sizeof(PvGitEntry));
     char *paths = (char *)os_mem_calloc(1, PV_GIT_PATHS_MAX);
     if (!tab || !paths) {
@@ -200,16 +212,18 @@ static void pv_git_build_snapshot(const char *root, u64 token) {
         while (pos < st_len) {
             const char *rec = st_buf + pos;
             usize rec_len = 0;
-            while (pos + rec_len < st_len && rec[pos + rec_len] != '\0') rec_len++;
+            while (pos + rec_len < st_len && rec[rec_len] != '\0') rec_len++;
             pos += rec_len + 1;
             if (rec_len >= 4 && rec[2] == ' ') {
                 u8 x = (u8)rec[0];
                 u8 y = (u8)rec[1];
                 const char *path = rec + 3;
                 u32 plen = (u32)(rec_len - 3);
-                if (path[0]) {
+                const char *rel = path;
+                plen = git_rel_under_prefix(prefix, path, plen, &rel);
+                if (plen > 0 && rel[0]) {
                     u8 st = git_status_from_xy(x, y);
-                    git_table_put(tab, paths, &used, &count, path, plen, st, 0, 0, &sum);
+                    git_table_put(tab, paths, &used, &count, rel, plen, st, 0, 0, &sum);
                 }
                 if (x == 'R' || x == 'C' || y == 'R' || y == 'C') {
                     if (pos < st_len) {
@@ -275,7 +289,10 @@ static void pv_git_build_snapshot(const char *root, u64 token) {
                 plen = (u32)(line_end - arrow);
                 path = arrow;
             }
-            git_table_put(tab, paths, &used, &count, path, plen, 0, added, deleted, &sum);
+            const char *rel = path;
+            plen = git_rel_under_prefix(prefix, path, plen, &rel);
+            if (plen == 0) continue;
+            git_table_put(tab, paths, &used, &count, rel, plen, 0, added, deleted, &sum);
         }
     }
     os_mem_free(ns_buf);
@@ -301,10 +318,13 @@ static void pv_git_build_snapshot(const char *root, u64 token) {
                 continue;
             }
             if (len > 1024 || stamp == 0) continue;
+            const char *rel = line;
+            u32 rlen = git_rel_under_prefix(prefix, line, (u32)len, &rel);
+            if (rlen == 0) continue;
             u32 slot = 0;
-            if (!git_table_find(tab, paths, used, line, (u32)len, &slot)) {
-                git_table_put(tab, paths, &used, &count, line, (u32)len, 0, 0, 0, &sum);
-                if (!git_table_find(tab, paths, used, line, (u32)len, &slot)) continue;
+            if (!git_table_find(tab, paths, used, rel, rlen, &slot)) {
+                git_table_put(tab, paths, &used, &count, rel, rlen, 0, 0, 0, &sum);
+                if (!git_table_find(tab, paths, used, rel, rlen, &slot)) continue;
             }
             PvGitEntry *e = &tab[slot];
             if (e->commits < 65535u) e->commits++;
@@ -787,24 +807,52 @@ static void pv_repo_probe_thread(void *arg) {
     cstr_fmt(root, sizeof(root), "%s", g_prev.root);
     pv_unlock();
     if (!root[0]) return;
-    const char *argv[] = { "git", "-C", root, "rev-parse", "--is-inside-work-tree", "--abbrev-ref", "HEAD", NULL };
+    const char *argv[] = { "git", "-C", root, "rev-parse", "--is-inside-work-tree",
+                           "--abbrev-ref", "HEAD", "--show-prefix", NULL };
     char *buf = NULL;
     usize len = 0;
-    i32 rc = os_exec_git(root, argv, &buf, &len, 4096, 2500);
+    i32 rc = os_exec_git(root, argv, &buf, &len, 4096, 5000);
     i32 state = 0;
     char branch[64];
+    char prefix[256];
     branch[0] = '\0';
-    if (rc == 0 && buf && len >= 5 && MemoryMatch(buf, "true", 4)) {
-        state = 1;
-        const char *nl = cstr_find_char(buf, '\n');
-        if (nl) {
-            nl++;
-            const char *e = nl;
-            while (*e && *e != '\n' && *e != '\r') e++;
-            usize blen = (usize)(e - nl);
-            if (blen >= sizeof(branch)) blen = sizeof(branch) - 1;
-            MemoryCopy(branch, nl, blen);
-            branch[blen] = '\0';
+    prefix[0] = '\0';
+    if (rc == 0 && buf && len > 0) {
+        const char *p = buf;
+        const char *end = buf + len;
+        i32 found = 0;
+        while (p < end) {
+            const char *line = p;
+            while (p < end && *p != '\n') p++;
+            usize ll = (usize)(p - line);
+            if (p < end) p++;
+            while (ll > 0 && line[ll - 1] == '\r') ll--;
+            if (ll == 4 && MemoryMatch(line, "true", 4)) {
+                found = 1;
+                break;
+            }
+        }
+        if (found) {
+            state = 1;
+            if (p < end) {
+                const char *line = p;
+                while (p < end && *p != '\n') p++;
+                usize ll = (usize)(p - line);
+                if (p < end) p++;
+                while (ll > 0 && line[ll - 1] == '\r') ll--;
+                if (ll >= sizeof(branch)) ll = sizeof(branch) - 1;
+                MemoryCopy(branch, line, ll);
+                branch[ll] = '\0';
+            }
+            if (p < end) {
+                const char *line = p;
+                while (p < end && *p != '\n') p++;
+                usize ll = (usize)(p - line);
+                while (ll > 0 && line[ll - 1] == '\r') ll--;
+                if (ll >= sizeof(prefix)) ll = sizeof(prefix) - 1;
+                MemoryCopy(prefix, line, ll);
+                prefix[ll] = '\0';
+            }
         }
     }
     os_mem_free(buf);
@@ -818,7 +866,13 @@ static void pv_repo_probe_thread(void *arg) {
     pv_unlock();
     if (!current) return;
     if (state) {
-        pv_git_build_snapshot(root, token);
+        pv_git_build_snapshot(root, token, prefix);
+        pv_lock();
+        if (g_prev.repo_token == token) {
+            g_prev.repo_pending = 0;
+            g_prev.dirty = 1;
+        }
+        pv_unlock();
     } else {
         pv_lock();
         if (g_prev.repo_token == token) {
@@ -828,6 +882,7 @@ static void pv_repo_probe_thread(void *arg) {
             MemoryZeroStruct(&g_git_sum);
             g_git_revision++;
             if (g_git_revision == 0) g_git_revision = 1;
+            g_prev.repo_pending = 0;
             g_prev.dirty = 1;
         }
         pv_unlock();
@@ -843,6 +898,7 @@ static void pv_set_root(const char *root) {
     __atomic_store_n(&g_prev.repo_token, token, __ATOMIC_RELAXED);
     g_prev.repo_state = 0;
     g_prev.repo_branch[0] = '\0';
+    g_prev.repo_pending = (root && root[0]) ? 1 : 0;
     MemoryZero(g_git_tab, sizeof(g_git_tab));
     g_git_paths_used = 0;
     g_git_entry_count = 0;
@@ -852,7 +908,11 @@ static void pv_set_root(const char *root) {
     g_prev.req_token++;
     g_prev.dirty = 1;
     pv_unlock();
-    if (root && root[0]) os_thread_spawn_detached(pv_repo_probe_thread, (void *)(uptr)token);
+    if (root && root[0] && !os_thread_spawn_detached(pv_repo_probe_thread, (void *)(uptr)token)) {
+        pv_lock();
+        if (g_prev.repo_token == token) g_prev.repo_pending = 0;
+        pv_unlock();
+    }
 }
 
 static const u8 *pv_image_pixels(u32 id, i32 *out_w, i32 *out_h, i32 *out_stride) {
@@ -880,6 +940,15 @@ static i32 pv_needs_redraw(void) {
     g_prev.dirty = 0;
     pv_unlock();
     return dirty;
+}
+
+static i32 pv_repo_busy(void) {
+    i32 busy = 0;
+    if (!g_prev.mu) return 0;
+    pv_lock();
+    busy = g_prev.repo_pending != 0 ? 1 : 0;
+    pv_unlock();
+    return busy;
 }
 
 static i32 pv_repo_state(char *branch, u32 branch_cap) {
@@ -946,8 +1015,13 @@ static void pv_git_refresh(void) {
     cstr_fmt(root, sizeof(root), "%s", g_prev.root);
     token = ++g_prev.repo_token;
     __atomic_store_n(&g_prev.repo_token, token, __ATOMIC_RELAXED);
+    g_prev.repo_pending = 1;
     pv_unlock();
-    os_thread_spawn_detached(pv_repo_probe_thread, (void *)(uptr)(u64)token);
+    if (!os_thread_spawn_detached(pv_repo_probe_thread, (void *)(uptr)(u64)token)) {
+        pv_lock();
+        if (g_prev.repo_token == token) g_prev.repo_pending = 0;
+        pv_unlock();
+    }
 }
 
 static void pv_request_syntax(u32 first_line, u32 line_count) {
@@ -966,6 +1040,7 @@ static PreviewAPI g_preview_api = {
     .image_pixels = pv_image_pixels,
     .needs_redraw = pv_needs_redraw,
     .repo_state = pv_repo_state,
+    .repo_busy = pv_repo_busy,
     .git_file = pv_git_file,
     .git_summary = pv_git_summary,
     .git_revision = pv_git_revision,
@@ -1035,4 +1110,8 @@ void preview_cancel(void) {
 
 i32 preview_needs_redraw(void) {
     return pv_needs_redraw();
+}
+
+i32 preview_repo_busy(void) {
+    return pv_repo_busy();
 }

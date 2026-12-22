@@ -10,5 +10,6 @@ void preview_set_root(const char *root);
 void preview_request(const char *relpath, i32 want_diff, u64 root_generation);
 void preview_cancel(void);
 i32  preview_needs_redraw(void);
+i32  preview_repo_busy(void);
 
 #endif

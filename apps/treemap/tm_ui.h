@@ -3088,8 +3088,11 @@ static void tm_ui_frame(App *app, AppState *st) {
     } else {
         tm_ui_toolbar(app, st, svc, snap, blocked);
         if (tm_ui_lens(st) == TREEMAP_LENS_GIT_DIFF && !st->git_repo) {
-            UIWidget *notice = ui_label(app, "tm_git_notice",
-                                        "Not inside a Git repository; Git diff lens has no changes to show.");
+            const char *notice_text = "Not inside a Git repository; Git diff lens has no changes to show.";
+            if (svc->preview && svc->preview->repo_busy && svc->preview->repo_busy()) {
+                notice_text = "Checking Git repository...";
+            }
+            UIWidget *notice = ui_label(app, "tm_git_notice", "%s", notice_text);
             notice->width = ui_fill();
             notice->height = ui_px(24.0f);
             notice->pad_x = 8.0f;

@@ -67,6 +67,25 @@ static i32 wait_op(u64 id, FileOpStatus *out) {
     return 0;
 }
 
+static i32 git_run(const char *dir, const char *const *args) {
+    const char *argv[16];
+    i32 n = 0;
+    argv[n++] = "git";
+    argv[n++] = "-C";
+    argv[n++] = dir;
+    for (i32 i = 0; args && args[i] && n < 15; ++i) argv[n++] = args[i];
+    argv[n] = NULL;
+    u8 *buf = NULL;
+    usize len = 0;
+    i32 code = -1;
+    if (!os_exec_capture(NULL, argv, NULL, 5000, 65536, &buf, &len, &code)) {
+        os_mem_free(buf);
+        return -1;
+    }
+    os_mem_free(buf);
+    return code;
+}
+
 static u64 submit_op(i32 kind, const char *src, const char *dst) {
     FileOpRequest req;
     MemoryZeroStruct(&req);
@@ -285,6 +304,51 @@ int main(void) {
     /* Journal persistence file exists and root containment rejects escape. */
     id = submit_op(TM_FILEOP_MKDIR, "../escape", NULL);
     CHECK(id != 0 && wait_op(id, &st) && st.state == TM_FILEOP_STATE_FAILED);
+
+    /* Git detection and summary paths work at the repo root and inside a subdir. */
+    char git_root[OS_PATH_MAX];
+    if (!os_temp_dir_create("tm-svc-git", git_root, sizeof(git_root))) return 1;
+    char git_src[OS_PATH_MAX];
+    cstr_fmt(git_src, sizeof(git_src), "%s/src", git_root);
+    CHECK(os_dir_ensure(git_src) != 0);
+    cstr_fmt(path, sizeof(path), "%s/root.txt", git_root);
+    CHECK(os_file_write_all(path, "a\nb\n", 4));
+    cstr_fmt(path, sizeof(path), "%s/a.txt", git_src);
+    CHECK(os_file_write_all(path, "x\ny\n", 4));
+    const char *g_init[] = { "init", "-q", NULL };
+    const char *g_email[] = { "config", "user.email", "tm@example.invalid", NULL };
+    const char *g_name[] = { "config", "user.name", "Treemap Test", NULL };
+    const char *g_add[] = { "add", ".", NULL };
+    const char *g_commit[] = { "commit", "-q", "-m", "init", NULL };
+    CHECK(git_run(git_root, g_init) == 0);
+    CHECK(git_run(git_root, g_email) == 0);
+    CHECK(git_run(git_root, g_name) == 0);
+    CHECK(git_run(git_root, g_add) == 0);
+    CHECK(git_run(git_root, g_commit) == 0);
+    cstr_fmt(path, sizeof(path), "%s/root.txt", git_root);
+    CHECK(os_file_write_all(path, "a\nb\nc\n", 6));
+    cstr_fmt(path, sizeof(path), "%s/a.txt", git_src);
+    CHECK(os_file_write_all(path, "x\ny\nz\n", 6));
+    pv->set_root(git_root);
+    for (i32 spin = 0; spin < 400 && preview_repo_busy(); ++spin) os_sleep_ms(5);
+    CHECK(!preview_repo_busy());
+    char gbranch[64];
+    CHECK(pv->repo_state(gbranch, sizeof(gbranch)) == 1);
+    CHECK(gbranch[0] != '\0');
+    TmGitSummary gsum;
+    MemoryZeroStruct(&gsum);
+    CHECK(pv->git_summary(&gsum) == 1);
+    CHECK(gsum.modified == 2);
+    CHECK(gsum.max_diff == 1);
+    pv->set_root(git_src);
+    for (i32 spin = 0; spin < 400 && preview_repo_busy(); ++spin) os_sleep_ms(5);
+    CHECK(!preview_repo_busy());
+    CHECK(pv->repo_state(gbranch, sizeof(gbranch)) == 1);
+    MemoryZeroStruct(&gsum);
+    CHECK(pv->git_summary(&gsum) == 1);
+    CHECK(gsum.modified == 1);
+    CHECK(gsum.max_diff == 1);
+    os_dir_remove_tree(git_root);
 
     preview_shutdown();
     file_ops_shutdown();

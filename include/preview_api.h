@@ -111,6 +111,8 @@ typedef struct {
     /* Cached Git repository detection for the open root (probed off-thread).
      * Returns 1 inside a work tree, 0 otherwise; branch is optional. */
     i32 (*repo_state)(char *branch, u32 branch_cap);
+    /* 1 while a repository probe/snapshot refresh is still running. */
+    i32 (*repo_busy)(void);
     /* Git working-tree status for the open root (probed off-thread). */
     i32 (*git_file)(const char *relpath, TmGitFileInfo *out);
     i32 (*git_summary)(TmGitSummary *out);
