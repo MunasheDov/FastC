@@ -19,6 +19,9 @@ enum {
     DRAG_COL_PL_LEN   = 10,
     DRAG_LIB_SCROLL   = 11,
     DRAG_PL_SCROLL    = 12,
+    DRAG_COL_MENU_SB  = 13,
+    DRAG_SONG_MENU_SB = 14,
+    DRAG_DETAILS_SB   = 15,
 };
 
 enum {
@@ -153,6 +156,10 @@ internal void mp_format_tag_key_label(const char *key, char *out, usize cap) {
     out[w] = '\0';
 }
 
+
+internal f32 mp_live_font_px(const AppState *st) {
+    return MP_FONT_SIZES[Clamp(0, st ? st->font_preview_idx : MP_FONT_DEFAULT, MP_FONT_COUNT - 1)];
+}
 
 internal i32 mp_font_idx_for_px(f32 px) {
     i32 best = MP_FONT_DEFAULT;

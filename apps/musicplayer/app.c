@@ -26,6 +26,7 @@
 
 void setup(App *app, AppState *st) {
     mp_i18n_bind(app);
+    app->custom_undo = 1;
     app->window.title = "Music Player";
     app->window.size = (Vec2){ 1200.0f, 760.0f };
     app->text.size = 14.0f;
@@ -39,8 +40,14 @@ void setup(App *app, AppState *st) {
     st->col_profile_idx = MP_PROFILE_MINIMAL;
     st->col_profile_preview = MP_PROFILE_MINIMAL;
     st->col_menu_open = 0;
+    st->col_menu_scroll_px = 0.0f;
+    st->col_menu_scroll_target = 0.0f;
     st->song_menu_open = 0;
     st->song_menu_just_opened = 0;
+    st->song_menu_scroll_px = 0.0f;
+    st->song_menu_scroll_target = 0.0f;
+    st->details_scroll_px = 0.0f;
+    st->details_scroll_target = 0.0f;
     st->col_drag_slot = -1;
     st->sort_col = MEDIA_SORT_CREATED;
     st->sort_desc = 1;
@@ -98,6 +105,7 @@ void setup(App *app, AppState *st) {
 
 void draw(App *app, AppState *st) {
     mp_i18n_bind(app);
+    app->custom_undo = 1;
     MpFrame frame = {0};
     if (!mp_begin_frame(app, st, &frame)) return;
     mp_draw_library(app, st, &frame);

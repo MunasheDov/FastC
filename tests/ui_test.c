@@ -47,6 +47,13 @@ static void paint(App *a, DrawRect bounds, void *data) {
     (*(int *)data)++;
     assert(app_rect(a, 0, 0, 320, 240, draw_color(1, 2, 3, 255)));
 }
+static UIWidget *ro_textbox(App *a, const char *text) {
+    UIWidget *w = ui_textbox_readonly(a, "ro", text);
+    w->flags |= UI_MONO;
+    w->width = ui_px(300);
+    w->height = ui_px(28);
+    return w;
+}
 static void shortcut(App *a, int key, int shift) {
     FrameInput in={0};
     in.screen_w=320;
@@ -1763,6 +1770,112 @@ int main(void) {
 
         fastc_shutdown(&ta);
         draw_stream_free(&tds);
+    }
+
+    /* Read-only textbox: select/copy only, no edits, multi-click grows selection. */
+    {
+        DrawStream rds;
+        draw_stream_init(&rds);
+        HostAPI rhost;
+        MemoryZero(&rhost, sizeof(rhost));
+        rhost.api_version = PLATFORM_PLUGIN_API_VERSION;
+        rhost.struct_size = (u32)sizeof(rhost);
+        rhost.set_clipboard = ui_test_set_clipboard;
+
+        App ra;
+        fastc_init(&ra, &rds, &rhost);
+        ra.text.size = 16.0f;
+
+        FrameInput fi = {0};
+        fi.screen_w = 400;
+        fi.screen_h = 200;
+        fi.time_ns = 100000000ULL;
+
+        fastc_begin(&ra, &fi, NULL);
+        UIWidget *rtb = ro_textbox(&ra, "/home/bob/");
+        assert((rtb->flags & UI_READONLY) && !(rtb->flags & UI_FOCUS_UNDERLINE));
+        ui_focus(&ra, rtb);
+        fastc_end(&ra);
+
+        /* Ctrl+A -> Ctrl+C copies all. */
+        g_ui_test_clip[0] = '\0';
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .modifiers = MODIFIER_CTRL };
+        fi.keys_went_down['a' >> 5] |= 1u << ('a' & 31);
+        fastc_begin(&ra, &fi, NULL);
+        rtb = ro_textbox(&ra, "/home/bob/");
+        fastc_end(&ra);
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .modifiers = MODIFIER_CTRL };
+        fi.keys_went_down['c' >> 5] |= 1u << ('c' & 31);
+        fastc_begin(&ra, &fi, NULL);
+        rtb = ro_textbox(&ra, "/home/bob/");
+        fastc_end(&ra);
+        assert(cstr_eq(g_ui_test_clip, "/home/bob/"));
+
+        /* Typing, backspace, delete, paste and cut are ignored. */
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200 };
+        fi.text_len = 3;
+        MemoryCopy(fi.text, "xyz", 3);
+        fi.keys_went_down[KEY_BACKSPACE >> 5] |= 1u << (KEY_BACKSPACE & 31);
+        fi.keys_went_down[KEY_DELETE >> 5] |= 1u << (KEY_DELETE & 31);
+        fastc_begin(&ra, &fi, NULL);
+        rtb = ro_textbox(&ra, "/home/bob/");
+        assert(!ui_signal(&ra, rtb).changed);
+        fastc_end(&ra);
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .modifiers = MODIFIER_CTRL };
+        fi.keys_went_down['x' >> 5] |= 1u << ('x' & 31);
+        g_ui_test_clip[0] = '\0';
+        fastc_begin(&ra, &fi, NULL);
+        rtb = ro_textbox(&ra, "/home/bob/");
+        fastc_end(&ra);
+        assert(g_ui_test_clip[0] == '\0');
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .modifiers = MODIFIER_CTRL };
+        fi.keys_went_down['a' >> 5] |= 1u << ('a' & 31);
+        fastc_begin(&ra, &fi, NULL);
+        rtb = ro_textbox(&ra, "/home/bob/");
+        fastc_end(&ra);
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .modifiers = MODIFIER_CTRL };
+        fi.keys_went_down['c' >> 5] |= 1u << ('c' & 31);
+        fastc_begin(&ra, &fi, NULL);
+        rtb = ro_textbox(&ra, "/home/bob/");
+        fastc_end(&ra);
+        assert(cstr_eq(g_ui_test_clip, "/home/bob/"));
+
+        /* Double-click selects a word; the next click grows to the whole value. */
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .time_ns = 200000000ULL,
+                           .mouse_x = 42.0f, .mouse_y = 24.0f,
+                           .mouse_went_down = 1u << MOUSE_BUTTON_LEFT,
+                           .mouse_held = 1u << MOUSE_BUTTON_LEFT };
+        fastc_begin(&ra, &fi, NULL);
+        rtb = ro_textbox(&ra, "/home/bob/");
+        fastc_end(&ra);
+        fi.time_ns = 300000000ULL;
+        fastc_begin(&ra, &fi, NULL);
+        rtb = ro_textbox(&ra, "/home/bob/");
+        fastc_end(&ra);
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .modifiers = MODIFIER_CTRL };
+        fi.keys_went_down['c' >> 5] |= 1u << ('c' & 31);
+        g_ui_test_clip[0] = '\0';
+        fastc_begin(&ra, &fi, NULL);
+        rtb = ro_textbox(&ra, "/home/bob/");
+        fastc_end(&ra);
+        assert(cstr_eq(g_ui_test_clip, "home"));
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .time_ns = 400000000ULL,
+                           .mouse_x = 42.0f, .mouse_y = 24.0f,
+                           .mouse_went_down = 1u << MOUSE_BUTTON_LEFT,
+                           .mouse_held = 1u << MOUSE_BUTTON_LEFT };
+        fastc_begin(&ra, &fi, NULL);
+        rtb = ro_textbox(&ra, "/home/bob/");
+        fastc_end(&ra);
+        fi = (FrameInput){ .screen_w = 400, .screen_h = 200, .modifiers = MODIFIER_CTRL };
+        fi.keys_went_down['c' >> 5] |= 1u << ('c' & 31);
+        g_ui_test_clip[0] = '\0';
+        fastc_begin(&ra, &fi, NULL);
+        rtb = ro_textbox(&ra, "/home/bob/");
+        fastc_end(&ra);
+        assert(cstr_eq(g_ui_test_clip, "/home/bob/"));
+
+        fastc_shutdown(&ra);
+        draw_stream_free(&rds);
     }
 
     /* Mutable UITheme presets, contrast checks, switching, and OKLab accent derivation. */

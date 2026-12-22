@@ -57,6 +57,7 @@ void mp_env_init(MpEnv *e, const char *root, const char *music_dir, const char *
 void mp_env_add(MpEnv *e, const char *fmt, ...);
 
 b32 mp_start(MpSession *s, MpEnv *env);
+b32 mp_start_size(MpSession *s, MpEnv *env, const char *size);
 b32 mp_stop(MpSession *s);
 void mp_abort_session(void);
 

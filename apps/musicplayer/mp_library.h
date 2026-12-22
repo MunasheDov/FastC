@@ -285,6 +285,9 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
     if (f->open_col_menu && !f->modal_open) {
         st->col_menu_open = 1;
         st->song_menu_open = 0;
+        st->col_menu_scroll_px = 0.0f;
+        st->col_menu_scroll_target = 0.0f;
+        st->col_menu_scroll_grab = 0;
         st->col_menu_x = (i32)f->mx;
         st->col_menu_y = f->col_hdr_y + f->hdr_row_h + 1;
     }

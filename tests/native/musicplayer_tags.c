@@ -149,6 +149,13 @@ static b32 tags_columns_scene(const char *root) {
     MP_CHECK(mp_state_eq(&st1, "modal", "8"));
     MP_CHECK(mp_widget_exists(&st1, "mp_dt_close"));
     MP_CHECK(mp_widget_label_eq(&st1, "mp_dt_close", "Close"));
+    MP_CHECK(mp_widget_exists(&st1, "mp_dt_fn_v"));
+    MP_CHECK(mp_widget_label_eq(&st1, "mp_dt_fn_v", "t1_starlight.mp3"));
+    MP_CHECK(mp_click_widget(&st1, "mp_dt_fn_v"));
+    MP_CHECK(mp_step(&st1, 1));
+    MP_CHECK(mp_input_text(&st1, "zz"));
+    MP_CHECK(mp_step(&st1, 2));
+    MP_CHECK(mp_widget_label_eq(&st1, "mp_dt_fn_v", "t1_starlight.mp3"));
     MP_CHECK(mp_texts_has(&st1, "t1_starlight.mp3"));
     MP_CHECK(mp_texts_has(&st1, "MP3"));
     MP_CHECK(mp_texts_has(&st1, "Starlight"));
@@ -1324,6 +1331,128 @@ static b32 tags_i18n_scene(const char *root) {
     return 1;
 }
 
+static b32 tags_scroll_scene(const char *root) {
+    char mdir[1024];
+    char sdir[1024];
+    char p[1024];
+    MP_CHECK(mp_pathf(mdir, sizeof(mdir), "%s/scroll_music", root));
+    MP_CHECK(mp_pathf(sdir, sizeof(sdir), "%s/scroll_state", root));
+    MP_CHECK(os_dir_ensure(mdir));
+    MP_CHECK(os_dir_ensure(sdir));
+
+    MpBuf body;
+    MemoryZeroStruct(&body);
+    id3_text(&body, 0, "TIT2", 0x03u, "Scroll Track");
+    id3_text(&body, 0, "TPE1", 0x03u, "Scroll Artist");
+    for (i32 i = 0; i < 12; ++i) {
+        char key[16];
+        char val[16];
+        cstr_fmt(key, sizeof(key), "tag%d", i);
+        cstr_fmt(val, sizeof(val), "value%d", i);
+        id3_txxx(&body, 0, key, val);
+    }
+    MP_CHECK(mp_pathf(p, sizeof(p), "%s/scroll.mp3", mdir));
+    MP_CHECK(mp_fx_write_tagged_mp3(p, 3, &body));
+    mp_buf_free(&body);
+
+    MpEnv env;
+    mp_env_init(&env, root, mdir, sdir);
+    MpSession s;
+    MpWidgets w;
+    MP_CHECK(mp_start_size(&s, &env, "800x400"));
+    MP_CHECK(mp_wait_scan(&s, 1));
+    MP_CHECK(mp_step(&s, 2));
+    MP_CHECK(mp_audit_ok(&s));
+
+    MP_CHECK(mp_click_widget(&s, "mp_options_btn"));
+    MP_CHECK(mp_step(&s, 2));
+    MP_CHECK(mp_click_widget(&s, "mp_font_dd"));
+    MP_CHECK(mp_step(&s, 2));
+    MP_CHECK(mp_click_widget(&s, "mp_font_dd:22 px"));
+    MP_CHECK(mp_step(&s, 2));
+    MP_CHECK(mp_key(&s, "esc"));
+    MP_CHECK(mp_step(&s, 2));
+    MP_CHECK(mp_state_eq(&s, "font_idx", "8"));
+
+    /* Column menu overflows at 22 px on an 800x400 viewport; wheel and keys scroll it. */
+    MP_CHECK(mp_widgets(&s, &w));
+    const MpWidget *hdr = mp_widget(&w, "mp_sort_tag_name");
+    MP_CHECK(hdr != NULL);
+    i32 hx = hdr->cx;
+    i32 hy = hdr->cy;
+    MP_CHECK(mp_rclick_at(&s, hx, hy));
+    MP_CHECK(mp_step(&s, 2));
+    MP_CHECK(mp_widget_exists(&s, "mp_cm_filename"));
+    MP_CHECK(mp_widgets(&s, &w));
+    const MpWidget *cm_fn = mp_widget(&w, "mp_cm_filename");
+    MP_CHECK(cm_fn != NULL && cm_fn->h >= 32);
+    MP_CHECK(mp_audit_ok(&s));
+    MP_CHECK(mp_state_f64(&s, "col_menu_scroll_px") == 0.0);
+    MP_CHECK(mp_move(&s, hx, hy + 80));
+    MP_CHECK(mp_scroll(&s, 0, -10));
+    MP_CHECK(mp_step(&s, 8));
+    MP_CHECK(mp_state_f64(&s, "col_menu_scroll_px") > 0.5);
+    MP_CHECK(mp_widget_exists(&s, "mp_cm_x_7"));
+    MP_CHECK(mp_audit_ok(&s));
+    MP_CHECK(mp_key(&s, "home"));
+    MP_CHECK(mp_step(&s, 4));
+    MP_CHECK(mp_state_f64(&s, "col_menu_scroll_target") < 0.5);
+    MP_CHECK(mp_cmd(&s, "input mouse-back") != NULL);
+    MP_CHECK(mp_step(&s, 2));
+    MP_CHECK(!mp_widget_exists(&s, "mp_cm_filename"));
+    MP_CHECK(mp_state_eq(&s, "font_idx", "8"));
+
+    /* Song menu scales with the user font size; details modal scrolls and obeys undo/redo. */
+    MP_CHECK(mp_widgets(&s, &w));
+    const MpWidget *row0 = mp_widget(&w, "ln_0");
+    MP_CHECK(row0 != NULL);
+    i32 rx = row0->cx;
+    i32 ry = row0->cy;
+    MP_CHECK(mp_rclick_at(&s, rx, ry));
+    MP_CHECK(mp_step(&s, 2));
+    MP_CHECK(mp_widgets(&s, &w));
+    const MpWidget *show = mp_widget(&w, "mp_ctx_show");
+    MP_CHECK(show != NULL && show->h >= 32);
+    MP_CHECK(mp_cmd(&s, "input nav back") != NULL);
+    MP_CHECK(mp_step(&s, 2));
+    MP_CHECK(!mp_widget_exists(&s, "mp_ctx_details"));
+    MP_CHECK(mp_state_eq(&s, "font_idx", "8"));
+    MP_CHECK(mp_rclick_at(&s, rx, ry));
+    MP_CHECK(mp_step(&s, 2));
+    MP_CHECK(mp_click_widget(&s, "mp_ctx_details"));
+    MP_CHECK(mp_step(&s, 2));
+    MP_CHECK(mp_state_eq(&s, "modal", "8"));
+    MP_CHECK(mp_widgets(&s, &w));
+    const MpWidget *fnv = mp_widget(&w, "mp_dt_fn_v");
+    MP_CHECK(fnv != NULL && fnv->h >= 34);
+    MP_CHECK(mp_audit_ok(&s));
+    MP_CHECK(mp_move(&s, 400, 200));
+    MP_CHECK(mp_scroll(&s, 0, -10));
+    MP_CHECK(mp_step(&s, 3));
+    MP_CHECK(mp_state_f64(&s, "details_scroll_px") > 0.5);
+    MP_CHECK(mp_audit_ok(&s));
+    MP_CHECK(mp_key(&s, "home"));
+    MP_CHECK(mp_step(&s, 4));
+    mp_ctrl_key(&s, "z");
+    MP_CHECK(mp_state_eq(&s, "font_idx", "3"));
+    MP_CHECK(mp_widgets(&s, &w));
+    fnv = mp_widget(&w, "mp_dt_fn_v");
+    MP_CHECK(fnv != NULL && fnv->h <= 24);
+    MP_CHECK(mp_audit_ok(&s));
+    mp_ctrl_key(&s, "y");
+    MP_CHECK(mp_state_eq(&s, "font_idx", "8"));
+    MP_CHECK(mp_widgets(&s, &w));
+    fnv = mp_widget(&w, "mp_dt_fn_v");
+    MP_CHECK(fnv != NULL && fnv->h >= 34);
+    MP_CHECK(mp_cmd(&s, "input mouse-back") != NULL);
+    MP_CHECK(mp_step(&s, 2));
+    MP_CHECK(mp_state_eq(&s, "modal", "0"));
+    MP_CHECK(mp_state_eq(&s, "font_idx", "8"));
+    MP_CHECK(mp_audit_ok(&s));
+    MP_CHECK(mp_stop(&s));
+    return 1;
+}
+
 typedef struct {
     const char *name;
     b32 (*run)(const char *root);
@@ -1338,6 +1467,7 @@ int main(void) {
         {"tags.formats", tags_formats_scene},
         {"tags.soundfonts", tags_soundfonts_scene},
         {"tags.i18n", tags_i18n_scene},
+        {"tags.scroll", tags_scroll_scene},
     };
     b32 ok = 1;
     for (usize i = 0; i < ArrayCount(cases); i++) {

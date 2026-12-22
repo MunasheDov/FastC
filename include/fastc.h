@@ -50,6 +50,7 @@ enum {
     UI_FOCUS_UNDERLINE = 131072,
     UI_LAYOUT_ROW      = 262144,
     UI_NO_TEXT         = 524288,
+    UI_READONLY        = 1048576,
 };
 
 typedef enum {
@@ -186,6 +187,8 @@ UIWidget *ui_label(App *, const char *key, const char *format, ...) FASTC_PRINTF
 UIWidget *ui_checkbox(App *, const char *key, b32 *value, const char *label);
 UIWidget *ui_slider(App *, const char *key, f32 *value, f32 minimum, f32 maximum);
 UIWidget *ui_textbox(App *, const char *key, char *buffer, i32 capacity);
+/* Selectable, copyable plain text (no edits; Ctrl+A/C, mouse/keyboard selection). */
+UIWidget *ui_textbox_readonly(App *, const char *key, const char *text);
 /* Optional visual divider inserted before `before_index` inside ui_dropdown_ex(). */
 typedef struct {
     i32 before_index;

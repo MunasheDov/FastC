@@ -133,22 +133,54 @@ void ui_focus(App *a, UIWidget *w) {
     a->ui->tb_dragging = 0;
 }
 
-UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
-    if (!buf || cap <= 0) ui_fail("textbox requires a buffer and positive capacity");
+static UIWidget *ui_textbox_impl(App *a, const char *key, char *buf, i32 cap,
+                                 const char *ro_text, b32 readonly) {
+    if (readonly) {
+        if (!ro_text) ro_text = "";
+    } else if (!buf || cap <= 0) {
+        ui_fail("textbox requires a buffer and positive capacity");
+    }
+    const char *initial = readonly ? ro_text : buf;
     int length = 0;
-    while (length < cap && buf[length]) length++;
-    if (length == cap) ui_fail("textbox buffer is not terminated within capacity");
+    if (readonly) {
+        length = (int)cstr_len(initial);
+    } else {
+        while (length < cap && buf[length]) length++;
+        if (length == cap) ui_fail("textbox buffer is not terminated within capacity");
+    }
     UINode *n = ui_core_build(a, UI_KIND_TEXTBOX, key, -1, 1);
     UIWidget *w = &n->w;
     w->flags |= UI_FOCUS_UNDERLINE;
-    ui_core_widget_text(a, w, "%s", buf);
+    if (readonly) w->flags |= UI_READONLY;
+    ui_core_widget_text(a, w, "%s", initial);
     if (!a->ui->sizes) w->width = ui_px(220);
     int enabled = 1;
     if (n->prev_match >= 0) enabled = !(prev_tree(a->ui)->nodes[n->prev_match].w.flags & UI_DISABLED);
+    int is_readonly = readonly;
+    if (n->prev_match >= 0 && (prev_tree(a->ui)->nodes[n->prev_match].w.flags & UI_READONLY)) {
+        is_readonly = 1;
+    }
+    if (is_readonly) {
+        w->flags |= UI_READONLY;
+        w->flags &= ~(u32)UI_FOCUS_UNDERLINE;
+    }
+    if (readonly) {
+        w->flags &= ~(u32)UI_DRAW_BACKGROUND;
+        w->background = draw_color(0, 0, 0, 0);
+        w->bg_hot = draw_color(0, 0, 0, 0);
+        w->bg_active = draw_color(0, 0, 0, 0);
+        w->border = draw_color(0, 0, 0, 0);
+        w->border_hot = draw_color(0, 0, 0, 0);
+        w->padding = 0.0f;
+        w->pad_x = 0.0f;
+        w->pad_y = 0.0f;
+        w->radius = 0.0f;
+    }
     UIStorage *u = a->ui;
     if (u->focus == n->lifetime && enabled) {
         int len = length;
-        u64 cur_hash = tb_hash_str(buf, len);
+        const char *view = is_readonly ? w->text : buf;
+        u64 cur_hash = tb_hash_str(view, len);
         if (u->tb_owner != n->lifetime) {
             u->tb_owner = n->lifetime;
             u->tb_caret = len;
@@ -164,8 +196,8 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
             u->tb_dragging = 0;
             u->tb_last_hash = cur_hash;
         }
-        u->tb_caret = tb_clamp_utf8(buf, len, u->tb_caret);
-        u->tb_anchor = tb_clamp_utf8(buf, len, u->tb_anchor);
+        u->tb_caret = tb_clamp_utf8(view, len, u->tb_caret);
+        u->tb_anchor = tb_clamp_utf8(view, len, u->tb_anchor);
 
         int ctrl = ((a->input.modifiers & MODIFIER_CTRL) != 0 || key_is_held(&a->input, KEY_CTRL)) &&
                    !((a->input.modifiers & MODIFIER_ALT) != 0 || key_is_held(&a->input, KEY_ALT));
@@ -179,7 +211,7 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
             f32 inner_r = (f32)(pn->rect.x + pn->rect.w) - pad_x;
             if (n->signal.pressed) {
                 f32 rel_x = a->input.mouse_x - (inner_l - u->tb_scroll_x);
-                int hit = tb_hit_test(a, &pn->w, buf, len, rel_x);
+                int hit = tb_hit_test(a, &pn->w, view, len, rel_x);
                 u64 now_ns = a->input.time_ns;
                 f32 dx = a->input.mouse_x - u->tb_click_x;
                 f32 dy = a->input.mouse_y - u->tb_click_y;
@@ -195,7 +227,7 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
                 u->tb_click_y = a->input.mouse_y;
                 if (u->tb_click_count == 2) {
                     int wlo = hit, whi = hit;
-                    tb_word_bounds(buf, len, hit, &wlo, &whi);
+                    tb_word_bounds(view, len, hit, &wlo, &whi);
                     u->tb_anchor = wlo;
                     u->tb_caret = whi;
                     u->tb_dragging = 0;
@@ -220,7 +252,7 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
                         if (out_l) u->tb_scroll_x = Max(0.0f, u->tb_scroll_x - Max(4.0f, (inner_l - a->input.mouse_x) * 0.25f));
                         else if (out_r) u->tb_scroll_x += Max(4.0f, (a->input.mouse_x - inner_r) * 0.25f);
                         f32 rel_x = a->input.mouse_x - (inner_l - u->tb_scroll_x);
-                        u->tb_caret = tb_hit_test(a, &pn->w, buf, len, rel_x);
+                        u->tb_caret = tb_hit_test(a, &pn->w, view, len, rel_x);
                     }
                 } else {
                     u->tb_dragging = 0;
@@ -239,8 +271,9 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
         int sel_lo = Min(u->tb_caret, u->tb_anchor);
         int sel_hi = Max(u->tb_caret, u->tb_anchor);
         int has_sel = (sel_hi > sel_lo);
-        if (ctrl && has_sel && (key_went_down(&a->input, 'c') || key_went_down(&a->input, 'x'))) {
-            int is_cut = key_went_down(&a->input, 'x');
+        int copy_key = ctrl && has_sel && key_went_down(&a->input, 'c');
+        int cut_key = !is_readonly && ctrl && has_sel && key_went_down(&a->input, 'x');
+        if (copy_key || cut_key) {
             if (a->host && a->host->set_clipboard) {
                 int cn = sel_hi - sel_lo;
                 char stack_clip[4096];
@@ -252,12 +285,12 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
                         cn = (int)sizeof(stack_clip) - 1;
                     }
                 }
-                MemoryCopy(clip, buf + sel_lo, (usize)cn);
+                MemoryCopy(clip, view + sel_lo, (usize)cn);
                 clip[cn] = '\0';
                 a->host->set_clipboard(clip);
                 if (clip != stack_clip) os_mem_free(clip);
             }
-            if (is_cut) {
+            if (cut_key) {
                 ui_core_undo_track(a, n->lifetime, 0, buf, cap);
                 tb_delete_range(buf, &len, sel_lo, sel_hi);
                 u->tb_caret = sel_lo;
@@ -276,7 +309,7 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
                 u->tb_caret = sel_lo;
                 u->tb_anchor = sel_lo;
             } else {
-                u->tb_caret = ctrl ? tb_prev_word(buf, u->tb_caret) : tb_prev_cp(buf, u->tb_caret);
+                u->tb_caret = ctrl ? tb_prev_word(view, u->tb_caret) : tb_prev_cp(view, u->tb_caret);
                 if (!shift) u->tb_anchor = u->tb_caret;
             }
         }
@@ -286,7 +319,7 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
                 u->tb_caret = sel_hi;
                 u->tb_anchor = sel_hi;
             } else {
-                u->tb_caret = ctrl ? tb_next_word(buf, len, u->tb_caret) : tb_next_cp(buf, len, u->tb_caret);
+                u->tb_caret = ctrl ? tb_next_word(view, len, u->tb_caret) : tb_next_cp(view, len, u->tb_caret);
                 if (!shift) u->tb_anchor = u->tb_caret;
             }
         }
@@ -301,113 +334,120 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
             if (!shift) u->tb_anchor = len;
         }
 
-        /* Backspace / Delete. */
-        sel_lo = Min(u->tb_caret, u->tb_anchor);
-        sel_hi = Max(u->tb_caret, u->tb_anchor);
-        has_sel = (sel_hi > sel_lo);
-        if (key_down_or_repeat(&a->input, KEY_BACKSPACE)) {
-            u->tb_dragging = 0;
-            if (has_sel) {
-                ui_core_undo_track(a, n->lifetime, 0, buf, cap);
-                tb_delete_range(buf, &len, sel_lo, sel_hi);
-                u->tb_caret = sel_lo;
-                u->tb_anchor = sel_lo;
-                n->signal.changed = 1;
-            } else if (u->tb_caret > 0) {
-                int target = ctrl ? tb_prev_word(buf, u->tb_caret) : tb_prev_cp(buf, u->tb_caret);
-                ui_core_undo_track(a, n->lifetime, 0, buf, cap);
-                tb_delete_range(buf, &len, target, u->tb_caret);
-                u->tb_caret = target;
-                u->tb_anchor = target;
-                n->signal.changed = 1;
-            }
-        }
-        sel_lo = Min(u->tb_caret, u->tb_anchor);
-        sel_hi = Max(u->tb_caret, u->tb_anchor);
-        has_sel = (sel_hi > sel_lo);
-        if (key_down_or_repeat(&a->input, KEY_DELETE)) {
-            u->tb_dragging = 0;
-            if (has_sel) {
-                ui_core_undo_track(a, n->lifetime, 0, buf, cap);
-                tb_delete_range(buf, &len, sel_lo, sel_hi);
-                u->tb_caret = sel_lo;
-                u->tb_anchor = sel_lo;
-                n->signal.changed = 1;
-            } else if (u->tb_caret < len) {
-                int target = ctrl ? tb_next_word(buf, len, u->tb_caret) : tb_next_cp(buf, len, u->tb_caret);
-                ui_core_undo_track(a, n->lifetime, 0, buf, cap);
-                tb_delete_range(buf, &len, u->tb_caret, target);
-                u->tb_anchor = u->tb_caret;
-                n->signal.changed = 1;
-            }
-        }
-
-        /* UTF-8 typed text / clipboard paste (replaces active selection if any). */
-        u32 bytes = Min(a->input.text_len, (u32)HOST_TEXT_INPUT_MAX);
-        if (bytes > 0) {
-            u8 clean[HOST_TEXT_INPUT_MAX];
-            u32 clean_len = 0;
-            for (u32 i = 0; i < bytes;) {
-                u8 ch = (u8)a->input.text[i];
-                u32 size = ch < 0x80 ? 1 : ch >= 0xc2 && ch <= 0xdf ? 2 : ch >= 0xe0 && ch <= 0xef ? 3 : ch >= 0xf0 && ch <= 0xf4 ? 4 : 0;
-                if (!size || ch < 32 || ch == 127) {
-                    i++;
-                    continue;
-                }
-                if (i + size > bytes) break;
-                int valid = 1;
-                for (u32 j = 1; j < size; j++) if (((u8)a->input.text[i + j] & 0xc0) != 0x80) valid = 0;
-                if (size >= 3) {
-                    u8 second = (u8)a->input.text[i + 1];
-                    if ((ch == 0xe0 && second < 0xa0) || (ch == 0xed && second >= 0xa0) ||
-                        (ch == 0xf0 && second < 0x90) || (ch == 0xf4 && second >= 0x90)) valid = 0;
-                }
-                if (!valid) {
-                    i++;
-                    continue;
-                }
-                if (clean_len + size > (u32)sizeof(clean)) break;
-                MemoryCopy(clean + clean_len, a->input.text + i, size);
-                clean_len += size;
-                i += size;
-            }
-            if (clean_len > 0) {
+        if (!is_readonly) {
+            /* Backspace / Delete. */
+            sel_lo = Min(u->tb_caret, u->tb_anchor);
+            sel_hi = Max(u->tb_caret, u->tb_anchor);
+            has_sel = (sel_hi > sel_lo);
+            if (key_down_or_repeat(&a->input, KEY_BACKSPACE)) {
                 u->tb_dragging = 0;
-                sel_lo = Min(u->tb_caret, u->tb_anchor);
-                sel_hi = Max(u->tb_caret, u->tb_anchor);
-                has_sel = (sel_hi > sel_lo);
-                int avail = (cap - 1 - len) + (has_sel ? (sel_hi - sel_lo) : 0);
-                /* Count how many complete UTF-8 codepoints from clean[] fit in avail. */
-                u32 fit = 0;
-                for (u32 i = 0; i < clean_len;) {
-                    u8 ch = clean[i];
-                    u32 size = ch < 0x80 ? 1 : ch <= 0xdf ? 2 : ch <= 0xef ? 3 : 4;
-                    if (fit + size > (u32)Max(0, avail)) break;
-                    fit += size;
-                    i += size;
-                }
-                if (fit > 0 || has_sel) {
-                    if (!n->signal.changed) ui_core_undo_track(a, n->lifetime, 0, buf, cap);
-                    if (has_sel) {
-                        tb_delete_range(buf, &len, sel_lo, sel_hi);
-                        u->tb_caret = sel_lo;
-                        u->tb_anchor = sel_lo;
-                    }
-                    if (fit > 0) {
-                        MemoryMove(buf + u->tb_caret + fit, buf + u->tb_caret, (usize)(len - u->tb_caret + 1));
-                        MemoryCopy(buf + u->tb_caret, clean, fit);
-                        len += (int)fit;
-                        u->tb_caret += (int)fit;
-                        u->tb_anchor = u->tb_caret;
-                    }
+                if (has_sel) {
+                    ui_core_undo_track(a, n->lifetime, 0, buf, cap);
+                    tb_delete_range(buf, &len, sel_lo, sel_hi);
+                    u->tb_caret = sel_lo;
+                    u->tb_anchor = sel_lo;
+                    n->signal.changed = 1;
+                } else if (u->tb_caret > 0) {
+                    int target = ctrl ? tb_prev_word(buf, u->tb_caret) : tb_prev_cp(buf, u->tb_caret);
+                    ui_core_undo_track(a, n->lifetime, 0, buf, cap);
+                    tb_delete_range(buf, &len, target, u->tb_caret);
+                    u->tb_caret = target;
+                    u->tb_anchor = target;
                     n->signal.changed = 1;
                 }
             }
+            sel_lo = Min(u->tb_caret, u->tb_anchor);
+            sel_hi = Max(u->tb_caret, u->tb_anchor);
+            has_sel = (sel_hi > sel_lo);
+            if (key_down_or_repeat(&a->input, KEY_DELETE)) {
+                u->tb_dragging = 0;
+                if (has_sel) {
+                    ui_core_undo_track(a, n->lifetime, 0, buf, cap);
+                    tb_delete_range(buf, &len, sel_lo, sel_hi);
+                    u->tb_caret = sel_lo;
+                    u->tb_anchor = sel_lo;
+                    n->signal.changed = 1;
+                } else if (u->tb_caret < len) {
+                    int target = ctrl ? tb_next_word(buf, len, u->tb_caret) : tb_next_cp(buf, len, u->tb_caret);
+                    ui_core_undo_track(a, n->lifetime, 0, buf, cap);
+                    tb_delete_range(buf, &len, u->tb_caret, target);
+                    u->tb_anchor = u->tb_caret;
+                    n->signal.changed = 1;
+                }
+            }
+
+            /* UTF-8 typed text / clipboard paste (replaces active selection if any). */
+            u32 bytes = Min(a->input.text_len, (u32)HOST_TEXT_INPUT_MAX);
+            if (bytes > 0) {
+                u8 clean[HOST_TEXT_INPUT_MAX];
+                u32 clean_len = 0;
+                for (u32 i = 0; i < bytes;) {
+                    u8 ch = (u8)a->input.text[i];
+                    u32 size = ch < 0x80 ? 1 : ch >= 0xc2 && ch <= 0xdf ? 2 : ch >= 0xe0 && ch <= 0xef ? 3 : ch >= 0xf0 && ch <= 0xf4 ? 4 : 0;
+                    if (!size || ch < 32 || ch == 127) {
+                        i++;
+                        continue;
+                    }
+                    if (i + size > bytes) break;
+                    int valid = 1;
+                    for (u32 j = 1; j < size; j++) if (((u8)a->input.text[i + j] & 0xc0) != 0x80) valid = 0;
+                    if (size >= 3) {
+                        u8 second = (u8)a->input.text[i + 1];
+                        if ((ch == 0xe0 && second < 0xa0) || (ch == 0xed && second >= 0xa0) ||
+                            (ch == 0xf0 && second < 0x90) || (ch == 0xf4 && second >= 0x90)) valid = 0;
+                    }
+                    if (!valid) {
+                        i++;
+                        continue;
+                    }
+                    if (clean_len + size > (u32)sizeof(clean)) break;
+                    MemoryCopy(clean + clean_len, a->input.text + i, size);
+                    clean_len += size;
+                    i += size;
+                }
+                if (clean_len > 0) {
+                    u->tb_dragging = 0;
+                    sel_lo = Min(u->tb_caret, u->tb_anchor);
+                    sel_hi = Max(u->tb_caret, u->tb_anchor);
+                    has_sel = (sel_hi > sel_lo);
+                    int avail = (cap - 1 - len) + (has_sel ? (sel_hi - sel_lo) : 0);
+                    /* Count how many complete UTF-8 codepoints from clean[] fit in avail. */
+                    u32 fit = 0;
+                    for (u32 i = 0; i < clean_len;) {
+                        u8 ch = clean[i];
+                        u32 size = ch < 0x80 ? 1 : ch <= 0xdf ? 2 : ch <= 0xef ? 3 : 4;
+                        if (fit + size > (u32)Max(0, avail)) break;
+                        fit += size;
+                        i += size;
+                    }
+                    if (fit > 0 || has_sel) {
+                        if (!n->signal.changed) ui_core_undo_track(a, n->lifetime, 0, buf, cap);
+                        if (has_sel) {
+                            tb_delete_range(buf, &len, sel_lo, sel_hi);
+                            u->tb_caret = sel_lo;
+                            u->tb_anchor = sel_lo;
+                        }
+                        if (fit > 0) {
+                            MemoryMove(buf + u->tb_caret + fit, buf + u->tb_caret, (usize)(len - u->tb_caret + 1));
+                            MemoryCopy(buf + u->tb_caret, clean, fit);
+                            len += (int)fit;
+                            u->tb_caret += (int)fit;
+                            u->tb_anchor = u->tb_caret;
+                        }
+                        n->signal.changed = 1;
+                    }
+                }
+            }
         }
-        buf[len] = 0;
-        u->tb_last_hash = tb_hash_str(buf, len);
-        w->text = buf;
-        if (key_went_down(&a->input, KEY_ENTER)) undo_commit(a);
+
+        if (!is_readonly) {
+            buf[len] = 0;
+            u->tb_last_hash = tb_hash_str(buf, len);
+            w->text = buf;
+            if (key_went_down(&a->input, KEY_ENTER)) undo_commit(a);
+        } else {
+            u->tb_last_hash = tb_hash_str(view, len);
+        }
         if (key_went_down(&a->input, KEY_ESCAPE)) {
             u->focus = 0;
             u->focus_is_text = 0;
@@ -415,6 +455,14 @@ UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
         }
     }
     return w;
+}
+
+UIWidget *ui_textbox(App *a, const char *key, char *buf, i32 cap) {
+    return ui_textbox_impl(a, key, buf, cap, NULL, 0);
+}
+
+UIWidget *ui_textbox_readonly(App *a, const char *key, const char *text) {
+    return ui_textbox_impl(a, key, NULL, 0, text ? text : "", 1);
 }
 
 static void dropdown_sep_draw(App *a, DrawRect b, void *data) {

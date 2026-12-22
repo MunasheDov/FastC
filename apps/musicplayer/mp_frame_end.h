@@ -10,7 +10,9 @@ static void mp_finish_frame(App *app, AppState *st, MpFrame *f) {
             f->hover_part == 2 || f->hover_part == 3) {
             ui_set_cursor(app, UI_CURSOR_RESIZE_EW);
         } else if (st->drag_mode == DRAG_SCRUB || st->drag_mode == DRAG_PL_REORDER ||
-                   st->drag_mode == DRAG_LIB_SCROLL || st->drag_mode == DRAG_PL_SCROLL) {
+                   st->drag_mode == DRAG_LIB_SCROLL || st->drag_mode == DRAG_PL_SCROLL ||
+                   st->drag_mode == DRAG_COL_MENU_SB || st->drag_mode == DRAG_SONG_MENU_SB ||
+                   st->drag_mode == DRAG_DETAILS_SB) {
             ui_set_cursor(app, UI_CURSOR_GRABBING);
         } else if (f->hover_part == 1 || f->lib_thumb.hot || f->pl_thumb.hot || f->any_song_row_hov) {
             ui_set_cursor(app, UI_CURSOR_HAND);
@@ -19,14 +21,14 @@ static void mp_finish_frame(App *app, AppState *st, MpFrame *f) {
 
     /* Right-click Library Column Chooser Popup Menu */
     if (!f->modal_open && st->col_menu_open) {
-        mp_draw_col_menu(app, st, f->m, f->v, f->open_col_menu);
+        f->scroll_anim |= mp_draw_col_menu(app, st, f->m, f->v, f->open_col_menu);
     }
 
     /* Right-click Song Context Menu (Library and Playlist rows) */
     if (!f->modal_open && st->song_menu_open) {
         b32 just_opened = st->song_menu_just_opened ? 1 : 0;
         st->song_menu_just_opened = 0;
-        mp_draw_song_menu(app, st, f->m, just_opened);
+        f->scroll_anim |= mp_draw_song_menu(app, st, f->m, just_opened);
     }
 
     /* Floating Modals (Folder Picker / Command Palette / Updater / SoundFonts; click backdrop or Esc to dismiss) */
@@ -45,7 +47,7 @@ static void mp_finish_frame(App *app, AppState *st, MpFrame *f) {
     } else if (st->modal == MODAL_OPTIONS) {
         f->font_changed |= mp_draw_options_modal(app, st, f->m);
     } else if (st->modal == MODAL_DETAILS) {
-        mp_draw_details_modal(app, st, f->m, f->v);
+        f->scroll_anim |= mp_draw_details_modal(app, st, f->m, f->v);
     }
 
     /* Non-blocking Tufte Toast (bottom-right) & Animated SoundFont Drop-to-Dropdown Pill. */

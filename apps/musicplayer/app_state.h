@@ -135,4 +135,13 @@ typedef struct {
     char ctx_album[96];
     char ctx_genre[48];
     char ctx_extra_tags[256];
+    f32 col_menu_scroll_px;
+    f32 col_menu_scroll_target;
+    i32 col_menu_scroll_grab;
+    f32 song_menu_scroll_px;
+    f32 song_menu_scroll_target;
+    i32 song_menu_scroll_grab;
+    f32 details_scroll_px;
+    f32 details_scroll_target;
+    i32 details_scroll_grab;
 } AppState;

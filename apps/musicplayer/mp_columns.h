@@ -85,10 +85,10 @@ internal b32 mp_format_track_tooltip(const AppState *st, const MediaAPI *m, cons
     return out[0] != '\0' ? 1 : 0;
 }
 
-internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const MediaView *v, b32 just_opened) {
-    if (!st->col_menu_open) return;
+internal b32 mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const MediaView *v, b32 just_opened) {
+    if (!st->col_menu_open) return 0;
     const UITheme *th = ui_theme();
-    const f32 menu_fpx = 13.0f;
+    const f32 menu_fpx = mp_live_font_px(st);
     ui_push_font_px(app, menu_fpx);
 
     static const struct { u32 bit; const char *key; MpStrId label_id; } STD_COLS[9] = {
@@ -103,30 +103,30 @@ internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const 
         { MEDIA_COL_DATE,     "mp_cm_date",     MP_STR_COL_DATE          },
     };
 
-    i32 row_h = 24;
+    i32 row_h = Max(24, (i32)(menu_fpx + 11.0f));
     i32 gap_px = 1;
     i32 pad_px = 6;
     i32 chdr_h = row_h - 2;
     i32 sw = Max(320, app->input.screen_w);
     i32 sh = Max(240, app->input.screen_h);
 
-    /* Base section: 1 profile dropdown + 1px sep + 9 standard checkboxes + 1 "Date shows" button. */
-    i32 base_inner_h = row_h + gap_px + 1 + gap_px + 10 * row_h + 9 * gap_px;
-    i32 custom_avail = Min((i32)v->custom_tag_key_count, 8);
+    i32 custom_idx[8];
     i32 custom_n = 0;
-    if (custom_avail > 0) {
-        /* Custom section overhead: gap + 1px sep + gap + chdr_h. */
-        i32 max_menu_h = Max(120, sh - 12);
-        i32 rem_h = max_menu_h - (pad_px * 2 + 2 + base_inner_h + gap_px + 1 + gap_px + chdr_h);
-        i32 fit_custom = (rem_h > 0) ? (rem_h / (row_h + gap_px)) : 0;
-        custom_n = Clamp(0, fit_custom, custom_avail);
+    for (i32 i = 0; i < (i32)v->custom_tag_key_count && custom_n < 8; ++i) {
+        if (v->custom_tag_keys[i][0]) custom_idx[custom_n++] = i;
     }
 
+    /* Base section: 1 profile dropdown + 1px sep + 9 standard checkboxes + 1 "Date shows" button. */
+    i32 base_inner_h = row_h + gap_px + 1 + gap_px + 10 * row_h + 9 * gap_px;
     i32 inner_h = base_inner_h;
     if (custom_n > 0) {
         inner_h += gap_px + 1 + gap_px + chdr_h + custom_n * (gap_px + row_h);
     }
-    i32 menu_h = pad_px * 2 + inner_h + 2;
+    i32 max_menu_h = Max(120, sh - 12);
+    i32 desired_h = pad_px * 2 + inner_h;
+    b32 has_scroll = (desired_h > max_menu_h) ? 1 : 0;
+    i32 menu_h = has_scroll ? max_menu_h : desired_h;
+    i32 view_h = Max(1, menu_h - pad_px * 2);
 
     char dm_mod_buf[64], dm_add_buf[64];
     cstr_fmt(dm_mod_buf, sizeof(dm_mod_buf), mp_t(st, MP_STR_COL_MENU_DATE_SHOWS), mp_t(st, MP_STR_COL_MODIFIED));
@@ -138,14 +138,18 @@ internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const 
         if (tw > max_tw) max_tw = tw;
     }
     for (i32 i = 0; i < custom_n; ++i) {
-        const char *ckey = v->custom_tag_keys[i];
-        if (!ckey[0]) continue;
+        const char *ckey = v->custom_tag_keys[custom_idx[i]];
         char wlbl[MEDIA_CUSTOM_KEY_MAX];
         mp_format_tag_key_label(ckey, wlbl, sizeof(wlbl));
         f32 tw = ui_measure_text_px(app, FONT_REGULAR, menu_fpx, wlbl, -1) + 22.0f;
         if (tw > max_tw) max_tw = tw;
     }
-    i32 menu_w = Clamp(188, (i32)(max_tw + 0.999f) + pad_px * 2 + 18, Min(320, sw - 12));
+    i32 max_menu_w = Min(Max(320, (i32)(menu_fpx * 24.0f + 0.5f)), sw - 12);
+    i32 min_menu_w = Max(188, (i32)(menu_fpx * 13.0f + 0.5f));
+    i32 menu_w_base = Clamp(min_menu_w, (i32)(max_tw + 0.999f) + pad_px * 2 + 18, max_menu_w);
+    i32 sb_gap = has_scroll ? 4 : 0;
+    i32 menu_w = menu_w_base + (has_scroll ? SCROLLBAR_W + sb_gap : 0);
+    if (menu_w > sw - 12) menu_w = sw - 12;
     i32 mx0 = Clamp(6, st->col_menu_x, Max(6, sw - menu_w - 6));
     i32 my0 = Clamp(6, st->col_menu_y, Max(6, sh - menu_h - 6));
 
@@ -155,12 +159,22 @@ internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const 
                          mouse_button_went_down(&app->input, MOUSE_BUTTON_RIGHT)) &&
                         (app->input.mouse_x < (f32)mx0 || app->input.mouse_x >= (f32)(mx0 + menu_w) ||
                          app->input.mouse_y < (f32)my0 || app->input.mouse_y >= (f32)(my0 + menu_h));
-    if ((!dd_open && key_went_down(&app->input, KEY_ESCAPE)) || click_outside) {
+    if ((!dd_open && key_went_down(&app->input, KEY_ESCAPE)) || click_outside || mp_back_pressed(app)) {
         st->col_menu_open = 0;
         st->col_profile_preview = st->col_profile_idx;
+        if (st->drag_mode == DRAG_COL_MENU_SB) st->drag_mode = DRAG_NONE;
         ui_pop_font_px(app);
-        return;
+        return 0;
     }
+
+    i32 bar_x = mx0 + menu_w - pad_px - SCROLLBAR_W;
+    i32 bar_y = my0 + pad_px;
+    MpScrollResult sr = mp_scroll_panel(app, st,
+                                        &st->col_menu_scroll_px, &st->col_menu_scroll_target,
+                                        &st->col_menu_scroll_grab, DRAG_COL_MENU_SB,
+                                        bar_x, bar_y, has_scroll ? SCROLLBAR_W : 0, view_h,
+                                        (f32)inner_h, (f32)view_h, row_h,
+                                        draw_rect(mx0, my0, menu_w, menu_h), !dd_open, !dd_open);
 
     UIWidget *pop = ui_column(app, "mp_col_menu");
     pop->flags |= UI_FLOATING | UI_POPUP | UI_DRAW_BACKGROUND | UI_SHADOW;
@@ -169,11 +183,24 @@ internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const 
     pop->width = ui_px((f32)menu_w);
     pop->height = ui_px((f32)menu_h);
     pop->padding = (f32)pad_px;
-    pop->gap = (f32)gap_px;
+    pop->gap = 0.0f;
     pop->background = th->chrome_bg;
     pop->border = th->border;
     pop->radius = 4.0f;
     ui_begin(app, pop);
+
+    UIWidget *brow = ui_row(app, "mp_cm_brow");
+    brow->width = ui_fill();
+    brow->height = ui_fill();
+    brow->gap = has_scroll ? (f32)sb_gap : 0.0f;
+    ui_begin(app, brow);
+
+    UIWidget *content = ui_column(app, "mp_cm_content");
+    content->width = ui_fill();
+    content->height = ui_fill();
+    content->gap = (f32)gap_px;
+    content->scroll_y = (i32)(st->col_menu_scroll_px + 0.5f);
+    ui_begin(app, content);
 
     /* Live-preview Column Profile dropdown at the top of the column menu. */
     i32 prof_choice = st->col_profile_idx;
@@ -260,8 +287,7 @@ internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const 
         chdr->color = th->text_muted;
 
         for (i32 i = 0; i < custom_n; ++i) {
-            const char *ckey = v->custom_tag_keys[i];
-            if (!ckey[0]) continue;
+            const char *ckey = v->custom_tag_keys[custom_idx[i]];
             b32 active = ((st->col_mask & MEDIA_COL_CUSTOM) != 0u) && cstr_eq(st->custom_col_key, ckey);
             b32 prev = active;
             char wkey[32], wlbl[MEDIA_CUSTOM_KEY_MAX];
@@ -291,6 +317,12 @@ internal void mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const 
         }
     }
 
-    ui_end(app);
+    ui_end(app); /* content */
+    if (has_scroll) {
+        ui_scrollbar_draw(app, "mp_cm_sb", SCROLLBAR_W, view_h, sr.thumb);
+    }
+    ui_end(app); /* brow */
+    ui_end(app); /* pop */
     ui_pop_font_px(app);
+    return sr.animating;
 }

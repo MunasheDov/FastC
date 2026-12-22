@@ -426,6 +426,57 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
     f->modal_open = (st->modal != MODAL_NONE);
     f->popup_block = ui_pointer_in_popup(app) || st->col_menu_open || st->song_menu_open;
 
+    /* Own history shortcuts: mouse Back dismisses the active popup first, then falls back to undo. */
+    {
+        b32 ctrl_held = ((app->input.modifiers & MODIFIER_CTRL) != 0 || key_is_held(&app->input, KEY_CTRL));
+        b32 alt_held = ((app->input.modifiers & MODIFIER_ALT) != 0 || key_is_held(&app->input, KEY_ALT));
+        b32 key_undo = 0;
+        b32 key_redo = 0;
+        if (ctrl_held) {
+            b32 y = key_went_down(&app->input, 'y');
+            if (y || key_went_down(&app->input, 'z')) {
+                if (y || (app->input.modifiers & MODIFIER_SHIFT) || key_is_held(&app->input, KEY_SHIFT)) key_redo = 1;
+                else key_undo = 1;
+            }
+        }
+        b32 mouse_back = mouse_button_went_down(&app->input, MOUSE_BUTTON_BACK) || app->input.nav_back;
+        b32 mouse_fwd = mouse_button_went_down(&app->input, MOUSE_BUTTON_FORWARD) || app->input.nav_forward;
+        b32 alt_back = alt_held && key_went_down(&app->input, KEY_LEFT);
+        b32 back_consumed = 0;
+        if (mouse_back || alt_back) {
+            if (st->song_menu_open) {
+                st->song_menu_open = 0;
+                if (st->drag_mode == DRAG_SONG_MENU_SB) st->drag_mode = DRAG_NONE;
+                back_consumed = 1;
+            } else if (st->col_menu_open) {
+                st->col_menu_open = 0;
+                st->col_profile_preview = st->col_profile_idx;
+                if (st->drag_mode == DRAG_COL_MENU_SB) st->drag_mode = DRAG_NONE;
+                back_consumed = 1;
+            } else if (st->modal == MODAL_DETAILS) {
+                st->modal = MODAL_NONE;
+                if (st->drag_mode == DRAG_DETAILS_SB) st->drag_mode = DRAG_NONE;
+                ui_focus(app, NULL);
+                back_consumed = 1;
+            }
+            if (back_consumed) {
+                app->input.mouse_went_down &= ~(1u << MOUSE_BUTTON_BACK);
+                app->input.nav_back = 0;
+                app->input.keys_went_down[KEY_LEFT >> 5] &= ~(1u << (KEY_LEFT & 31));
+                f->modal_open = 0;
+                f->popup_block = 0;
+            }
+        }
+        if (key_undo || key_redo) {
+            app->input.text_len = 0;
+            undo_perform(app, key_redo ? 1 : 0);
+        } else if (!back_consumed &&
+                   !mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
+            if (mouse_back) undo_perform(app, 0);
+            else if (mouse_fwd) undo_perform(app, 1);
+        }
+    }
+
     /* Track which list (Library vs Playlist) is hovered/active for Home/End/PgUp/PgDn. */
     if (!f->modal_open && !f->popup_block && f->my >= (f32)f->main_y && f->my < (f32)(f->main_y + f->main_h)) {
         if (f->mx >= (f32)f->view_x && f->mx < (f32)(f->view_x + f->lib_w)) st->active_list = 0;

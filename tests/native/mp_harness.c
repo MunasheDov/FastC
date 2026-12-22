@@ -68,17 +68,26 @@ static void mp_session_fail(MpSession *s) {
     s->live = 0;
 }
 
-b32 mp_start(MpSession *s, MpEnv *env) {
+static b32 mp_start_impl(MpSession *s, MpEnv *env, const char *size) {
     i32 child_in = -1;
     i32 child_out = -1;
     char error[256];
     MemoryZeroStruct(s);
     s->in_fd = -1;
     s->out_fd = -1;
-    const char *argv[] = {
-        "bin/fastc", "--app", "apps/musicplayer",
-        "--headless", "--no-watch", "--stdio", NULL,
-    };
+    const char *argv[10];
+    i32 n = 0;
+    argv[n++] = "bin/fastc";
+    argv[n++] = "--app";
+    argv[n++] = "apps/musicplayer";
+    if (size && size[0]) {
+        argv[n++] = "--size";
+        argv[n++] = size;
+    }
+    argv[n++] = "--headless";
+    argv[n++] = "--no-watch";
+    argv[n++] = "--stdio";
+    argv[n] = NULL;
     s->pid = os_child_spawn(argv, env ? env->ptrs : NULL, &child_in, &child_out,
                             error, sizeof(error));
     if (s->pid <= 0) {
@@ -91,6 +100,14 @@ b32 mp_start(MpSession *s, MpEnv *env) {
     s->live = 1;
     g_active = s;
     return 1;
+}
+
+b32 mp_start(MpSession *s, MpEnv *env) {
+    return mp_start_impl(s, env, NULL);
+}
+
+b32 mp_start_size(MpSession *s, MpEnv *env, const char *size) {
+    return mp_start_impl(s, env, size);
 }
 
 b32 mp_stop(MpSession *s) {

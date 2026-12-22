@@ -328,6 +328,7 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n, DrawColor 
     int clip_right = (n->clip.w > 0) ? (n->clip.x + n->clip.w) : (n->rect.x + n->rect.w);
 
     if (n->kind == UI_KIND_TEXTBOX) {
+        int readonly = (n->w.flags & UI_READONLY) != 0;
         int tx_base = n->rect.x + pad_x;
         int right_edge = Min(n->rect.x + n->rect.w - pad_x, clip_right);
         int vis_w = Max(0, right_edge - tx_base);
@@ -339,18 +340,22 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n, DrawColor 
         if (is_focused_tb) {
             int caret = (u->tb_owner == n->lifetime) ? tb_clamp_utf8(s ? s : "", len, u->tb_caret) : len;
             int anchor = (u->tb_owner == n->lifetime) ? tb_clamp_utf8(s ? s : "", len, u->tb_anchor) : caret;
+            int sel_lo = Min(caret, anchor);
+            int sel_hi = Max(caret, anchor);
             f32 caret_x = (len > 0 && caret > 0) ? measure_str(a, &n->w, s, caret) : 0.0f;
             f32 total_w = (len > 0) ? measure_str(a, &n->w, s, len) : 0.0f;
             scroll_x = (u->tb_owner == n->lifetime) ? u->tb_scroll_x : 0.0f;
-            f32 max_scroll = Max(0.0f, total_w - (f32)vis_w + 4.0f);
-            if (caret_x - scroll_x > (f32)vis_w - 4.0f) scroll_x = caret_x - (f32)vis_w + 4.0f;
-            if (caret_x - scroll_x < 2.0f) scroll_x = caret_x - 2.0f;
-            scroll_x = Clamp(0.0f, scroll_x, max_scroll);
+            if (readonly && sel_hi <= sel_lo) {
+                scroll_x = 0.0f;
+            } else {
+                f32 max_scroll = Max(0.0f, total_w - (f32)vis_w + 4.0f);
+                if (caret_x - scroll_x > (f32)vis_w - 4.0f) scroll_x = caret_x - (f32)vis_w + 4.0f;
+                if (caret_x - scroll_x < 2.0f) scroll_x = caret_x - 2.0f;
+                scroll_x = Clamp(0.0f, scroll_x, max_scroll);
+            }
             if (u->tb_owner == n->lifetime) u->tb_scroll_x = scroll_x;
 
             draw_stream_push_clip(ds, inner_clip);
-            int sel_lo = Min(caret, anchor);
-            int sel_hi = Max(caret, anchor);
             if (sel_hi > sel_lo && len > 0) {
                 f32 x0 = sel_lo > 0 ? measure_str(a, &n->w, s, sel_lo) : 0.0f;
                 f32 x1 = measure_str(a, &n->w, s, sel_hi);
@@ -366,19 +371,28 @@ static void draw_widget_text(App *a, DrawStream *ds, const UINode *n, DrawColor 
                 draw_stream_text_sized(ds, ftag, n->w.font_px,
                                        draw_vec2(tx_base - (int)(scroll_x + 0.5f), ty), fg, s, len);
             }
-            int cx = tx_base + (int)(caret_x - scroll_x + 0.5f);
-            int cy = Max(n->rect.y + 2, ty - 1);
-            int ch = Min(n->rect.h - 4, th + 2);
-            if (ch < 4) ch = Max(3, th);
-            draw_stream_rect(ds, draw_rect(cx, cy, 1, ch), ui_theme()->text);
-            u->ime_active = 1;
-            u->ime_x = cx;
-            u->ime_y = cy;
-            u->ime_h = ch;
+            if (!readonly) {
+                int cx = tx_base + (int)(caret_x - scroll_x + 0.5f);
+                int cy = Max(n->rect.y + 2, ty - 1);
+                int ch = Min(n->rect.h - 4, th + 2);
+                if (ch < 4) ch = Max(3, th);
+                draw_stream_rect(ds, draw_rect(cx, cy, 1, ch), ui_theme()->text);
+                u->ime_active = 1;
+                u->ime_x = cx;
+                u->ime_y = cy;
+                u->ime_h = ch;
+            }
             draw_stream_pop_clip(ds);
         } else if (len > 0) {
             draw_stream_push_clip(ds, inner_clip);
-            draw_stream_text_sized(ds, ftag, n->w.font_px, draw_vec2(tx_base, ty), fg, s, len);
+            if (readonly && (n->w.flags & UI_ELLIPSIS) &&
+                measure_str(a, &n->w, s, len) > (f32)vis_w + 0.5f) {
+                char tmp[256];
+                ui_fit_ellipsis_px(a, ftag, fpx, s, (f32)vis_w, -1.0f, 0.0f, 0, tmp, (i32)sizeof(tmp));
+                draw_stream_text_sized(ds, ftag, n->w.font_px, draw_vec2(tx_base, ty), fg, tmp, -1);
+            } else {
+                draw_stream_text_sized(ds, ftag, n->w.font_px, draw_vec2(tx_base, ty), fg, s, len);
+            }
             draw_stream_pop_clip(ds);
         }
         return;
@@ -717,7 +731,7 @@ FrameOutput fastc_end(App *a) {
                 n->w.icon > UI_ICON_NONE || (n->w.flags & UI_DRAW_CHECKBOX) ||
                 (n->kind == UI_KIND_TEXTBOX && u->focus == n->lifetime && !disabled)))
                 draw_widget_text(a, ds, n, fg, hovered, disabled);
-            if ((n->w.flags & UI_FOCUS_UNDERLINE) && u->focus == n->lifetime) {
+            if ((n->w.flags & UI_FOCUS_UNDERLINE) && !(n->w.flags & UI_READONLY) && u->focus == n->lifetime) {
                 DrawRect line = n->rect;
                 line.y += line.h - 2;
                 line.h = 2;
