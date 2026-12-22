@@ -928,9 +928,10 @@ static i32 lc_copy_lens(TmLensNode *out, u32 cap, TmLensSummary *out_summary,
 
 static i32 lc_get_lens(u32 node, TmLensNode *out) {
     if (!out) return 0;
+    u64 current_gen = fs_index_api()->generation();
     i32 ok = 0;
     lc_lock();
-    if (g_lc_pub_gen != 0 && node < g_lc_pub_count) {
+    if (g_lc_pub_gen != 0 && g_lc_pub_gen == current_gen && node < g_lc_pub_count) {
         *out = g_lens_pub[node];
         ok = 1;
     }

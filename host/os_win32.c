@@ -1009,6 +1009,48 @@ void os_dir_close(OsDir *dir) {
     os_mem_free(dir);
 }
 
+struct OsDirWatch {
+    HANDLE handle;
+    i32 broken;
+};
+
+OsDirWatch *os_dir_watch_open(const char *root) {
+    if (!root || !root[0]) return NULL;
+    wchar_t wroot[OS_PATH_MAX];
+    if (!utf8_to_wide_long(root, wroot, OS_PATH_MAX)) return NULL;
+    DWORD flags = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
+                  FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE |
+                  FILE_NOTIFY_CHANGE_CREATION | FILE_NOTIFY_CHANGE_ATTRIBUTES;
+    HANDLE h = FindFirstChangeNotificationW(wroot, TRUE, flags);
+    if (h == INVALID_HANDLE_VALUE || h == NULL) return NULL;
+    OsDirWatch *watch = (OsDirWatch *)os_mem_calloc(1, sizeof(*watch));
+    if (!watch) {
+        FindCloseChangeNotification(h);
+        return NULL;
+    }
+    watch->handle = h;
+    return watch;
+}
+
+b32 os_dir_watch_add(OsDirWatch *watch, const char *dir_path) {
+    (void)dir_path;
+    return watch ? 1 : 0;
+}
+
+i32 os_dir_watch_poll(OsDirWatch *watch) {
+    if (!watch || !watch->handle) return 0;
+    if (watch->broken) return 1;
+    if (WaitForSingleObject(watch->handle, 0) != WAIT_OBJECT_0) return 0;
+    if (!FindNextChangeNotification(watch->handle)) watch->broken = 1;
+    return 1;
+}
+
+void os_dir_watch_close(OsDirWatch *watch) {
+    if (!watch) return;
+    if (watch->handle) FindCloseChangeNotification(watch->handle);
+    os_mem_free(watch);
+}
+
 b32 os_temp_dir_create(const char *name, char *out, usize cap) {
     if (!out || cap == 0) return 0;
     out[0] = '\0';

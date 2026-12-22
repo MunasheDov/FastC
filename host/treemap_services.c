@@ -13,8 +13,22 @@ static char g_watch_root[TM_INDEX_ROOT_MAX];
 static OsFileStamp g_watch_stamp;
 static i64 g_watch_check_ms;
 static i32 g_watch_valid;
+static OsDirWatch *g_watch;
+static u64 g_watch_built_gen;
+static i32 g_watch_attempted;
+static char g_watch_attached_root[TM_INDEX_ROOT_MAX];
+static u32 g_watch_prev_dirs;
+static i32 g_watch_partial;
+static u32 g_watch_poll_cursor;
+static i64 g_watch_poll_ms;
 static char g_default_root[OS_PATH_MAX];
 static i32 g_default_root_ready;
+
+enum {
+    TM_WATCH_DIR_MAX = 8192,
+    TM_WATCH_POLL_MS = 300,
+    TM_WATCH_POLL_NODES = 512,
+};
 
 static const char *svc_default_root(void);
 
@@ -302,8 +316,119 @@ static i32 svc_pick_folder_poll(char *out, u32 cap) {
     return state;
 }
 
+static i32 svc_watch_path(const FileIndexSnapshot *snap, u32 node, char *out, u32 cap) {
+    if (!snap || !out || cap == 0) return 0;
+    char rel[TM_INDEX_PATH_MAX];
+    rel[0] = '\0';
+    if (node != 0) {
+        if (fs_index_node_path(snap, node, rel, sizeof(rel)) == 0 || rel[0] == '\0') return 0;
+    }
+    const char *root = snap->root;
+    usize root_len = (usize)cstr_len(root);
+    usize rel_len = (usize)cstr_len(rel);
+    if (root_len == 0) return 0;
+    usize sep = (root[root_len - 1] == '/' || root[root_len - 1] == '\\') ? 0 : 1;
+    if (root_len + sep + rel_len + 1 > cap) return 0;
+    MemoryCopy(out, root, root_len);
+    if (sep) out[root_len] = '/';
+    MemoryCopy(out + root_len + sep, rel, rel_len);
+    out[root_len + sep + rel_len] = '\0';
+    return 1;
+}
+
+static void svc_watch_close(void) {
+    if (g_watch) {
+        os_dir_watch_close(g_watch);
+        g_watch = NULL;
+    }
+    g_watch_built_gen = 0;
+    g_watch_attempted = 0;
+    g_watch_attached_root[0] = '\0';
+    g_watch_prev_dirs = 0;
+    g_watch_partial = 0;
+    g_watch_poll_cursor = 0;
+    g_watch_poll_ms = 0;
+}
+
+/* Keeps the watcher attached to the current root across rescans; only
+ * registers directories from the latest snapshot. Returns 1 when the watched
+ * directory set changed, so the caller re-verifies with one more scan. */
+static i32 svc_watch_ensure(const FileIndexSnapshot *snap) {
+    if (!snap) return 0;
+    i32 need_verify = 0;
+    u32 dirs_total = snap->node_count ? snap->nodes[0].dir_count : 0;
+    if (!g_watch_attempted || !cstr_eq(g_watch_attached_root, snap->root)) {
+        svc_watch_close();
+        g_watch_attempted = 1;
+        cstr_fmt(g_watch_attached_root, sizeof(g_watch_attached_root), "%s", snap->root);
+        if (snap->root[0]) g_watch = os_dir_watch_open(snap->root);
+        g_watch_prev_dirs = dirs_total;
+        if (snap->node_count > 1) need_verify = 1;
+    } else if (g_watch_built_gen == snap->generation) {
+        return 0;
+    } else {
+        if (dirs_total > g_watch_prev_dirs) need_verify = 1;
+        g_watch_prev_dirs = dirs_total;
+    }
+    g_watch_built_gen = snap->generation;
+    if (!snap->root[0] || !g_watch) {
+        g_watch_partial = 1;
+        return need_verify;
+    }
+    g_watch_partial = 0;
+    u32 dirs = 0;
+    for (u32 i = 1; i < snap->node_count; ++i) {
+        const FileIndexNode *n = &snap->nodes[i];
+        if (!(n->flags & TM_NODE_DIR) || (n->flags & TM_NODE_SYMLINK)) continue;
+        if (dirs >= TM_WATCH_DIR_MAX) {
+            g_watch_partial = 1;
+            break;
+        }
+        char path[TM_INDEX_PATH_MAX];
+        if (!svc_watch_path(snap, i, path, sizeof(path)) || !os_dir_watch_add(g_watch, path)) {
+            g_watch_partial = 1;
+            break;
+        }
+        dirs++;
+    }
+    return need_verify;
+}
+
+static i32 svc_watch_fallback_poll(const FileIndexSnapshot *snap, i64 now) {
+    if (!snap || snap->node_count <= 1) return 0;
+    if (now - g_watch_poll_ms < TM_WATCH_POLL_MS) return 0;
+    g_watch_poll_ms = now;
+    u32 total = snap->node_count;
+    u32 budget = TM_WATCH_POLL_NODES < total ? TM_WATCH_POLL_NODES : total;
+    i32 changed = 0;
+    for (u32 step = 0; step < budget; ++step) {
+        u32 idx = g_watch_poll_cursor + step;
+        if (idx >= total) idx -= total;
+        if (idx == 0) continue;
+        const FileIndexNode *n = &snap->nodes[idx];
+        if (n->name_len == 0) continue;
+        char path[TM_INDEX_PATH_MAX];
+        if (!svc_watch_path(snap, idx, path, sizeof(path))) continue;
+        OsStat st;
+        if (!os_stat(path, &st) || !st.exists) {
+            changed = 1;
+            break;
+        }
+        u64 mt = st.mtime_sec > 0 ? (u64)st.mtime_sec : 0;
+        if (mt != n->mtime_sec || (!(n->flags & TM_NODE_DIR) && st.size != n->bytes)) {
+            changed = 1;
+            break;
+        }
+    }
+    u32 next = g_watch_poll_cursor + budget;
+    if (next >= total) next -= total;
+    g_watch_poll_cursor = next;
+    return changed;
+}
+
 static void svc_watch_refresh(void) {
     g_watch_valid = 0;
+    svc_watch_close();
     const char *root = fs_index_current_root();
     if (!root || !root[0]) {
         g_watch_root[0] = '\0';
@@ -379,6 +504,19 @@ static i32 svc_needs_redraw(void) {
             }
         }
     }
+    const FileIndexAPI *idx = fs_index_api();
+    const FileIndexSnapshot *snap = idx->acquire();
+    if (snap) {
+        i32 changed = 0;
+        if (svc_watch_ensure(snap)) changed = 1;
+        if (g_watch && os_dir_watch_poll(g_watch) > 0) changed = 1;
+        if (g_watch_partial && svc_watch_fallback_poll(snap, now)) changed = 1;
+        idx->release(snap);
+        if (changed) {
+            idx->request_rescan();
+            dirty = 1;
+        }
+    }
     return dirty;
 }
 
@@ -399,6 +537,14 @@ void treemap_services_init(const char *app_name, i32 headless, i32 stdio_mode,
     fs_index_init(app_name);
     g_watch_valid = 0;
     g_watch_root[0] = '\0';
+    g_watch = NULL;
+    g_watch_built_gen = 0;
+    g_watch_attempted = 0;
+    g_watch_attached_root[0] = '\0';
+    g_watch_prev_dirs = 0;
+    g_watch_partial = 0;
+    g_watch_poll_cursor = 0;
+    g_watch_poll_ms = 0;
     file_ops_init(app_name);
     line_count_init();
     preview_init();
@@ -462,6 +608,7 @@ void treemap_services_shutdown(void) {
     preview_shutdown();
     file_ops_shutdown();
     line_count_shutdown();
+    svc_watch_close();
     fs_index_shutdown();
     app_store_shutdown();
     MemoryZeroStruct(&g_services);

@@ -34,6 +34,7 @@ extern void fastc_prof_flush(void) __attribute__((weak));
 #include <unistd.h>
 #if defined(__linux__)
 #include <linux/falloc.h>
+#include <sys/inotify.h>
 #include <sys/syscall.h>
 #include <ucontext.h>
 #elif defined(__FreeBSD__)
@@ -814,6 +815,85 @@ void os_dir_close(OsDir *dir) {
     if (!dir) return;
     if (dir->handle) closedir(dir->handle);
     free(dir);
+}
+
+#if defined(__linux__)
+struct OsDirWatch {
+    i32 fd;
+};
+
+static u32 linux_watch_mask(void) {
+    return IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_MODIFY |
+           IN_ATTRIB | IN_CLOSE_WRITE | IN_DELETE_SELF | IN_MOVE_SELF;
+}
+#endif
+
+OsDirWatch *os_dir_watch_open(const char *root) {
+#if defined(__linux__)
+    if (!root || !root[0]) return NULL;
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd < 0) return NULL;
+    OsDirWatch *watch = (OsDirWatch *)calloc(1, sizeof(*watch));
+    if (!watch) {
+        close(fd);
+        return NULL;
+    }
+    watch->fd = fd;
+    if (inotify_add_watch(fd, root, linux_watch_mask()) < 0) {
+        close(fd);
+        free(watch);
+        return NULL;
+    }
+    return watch;
+#else
+    (void)root;
+    return NULL;
+#endif
+}
+
+b32 os_dir_watch_add(OsDirWatch *watch, const char *dir_path) {
+#if defined(__linux__)
+    if (!watch || watch->fd < 0 || !dir_path || !dir_path[0]) return 0;
+    return inotify_add_watch(watch->fd, dir_path, linux_watch_mask()) >= 0 ? 1 : 0;
+#else
+    (void)watch;
+    (void)dir_path;
+    return 0;
+#endif
+}
+
+i32 os_dir_watch_poll(OsDirWatch *watch) {
+#if defined(__linux__)
+    if (!watch || watch->fd < 0) return 0;
+    i32 changed = 0;
+    for (u32 spin = 0; spin < 32; ++spin) {
+        union {
+            struct inotify_event align;
+            char data[4096];
+        } buf;
+        isize n = read(watch->fd, buf.data, sizeof(buf.data));
+        if (n > 0) {
+            changed = 1;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+    return changed;
+#else
+    (void)watch;
+    return 0;
+#endif
+}
+
+void os_dir_watch_close(OsDirWatch *watch) {
+#if defined(__linux__)
+    if (!watch) return;
+    if (watch->fd >= 0) close(watch->fd);
+    free(watch);
+#else
+    (void)watch;
+#endif
 }
 
 b32 os_temp_dir_create(const char *name, char *out, usize cap) {

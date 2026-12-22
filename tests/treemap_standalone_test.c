@@ -36,7 +36,7 @@ static i32 wait_ctl_has(const char *const *env, const char *const *argv,
     char out[8192];
     i64 deadline = os_now_ms() + (i64)timeout_ms;
     for (i32 spin = 0; spin < 400; ++spin) {
-        if (run_cmd(argv, env, out, sizeof(out)) == 0 && cstr_find(out, needle)) return 1;
+        if (run_cmd(argv, env, out, sizeof(out)) != -1 && cstr_find(out, needle)) return 1;
         if (os_now_ms() >= deadline) break;
         os_sleep_ms(25);
     }
@@ -478,6 +478,15 @@ int main(void) {
     CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
     CHECK(cstr_find(out, "\"hide_binaries\":false") != NULL);
     CHECK(cstr_find(out, "\"tile_count\":3") != NULL);
+    const char *c_stat_plain[] = { FASTC_TREEMAP_BIN, "ctl", "stat", "plain.txt", NULL };
+    const char *c_stat_notes[] = { FASTC_TREEMAP_BIN, "ctl", "stat", "notes.txt", NULL };
+    CHECK(wait_ctl_has(env_ctl, c_stat_plain, "\"code_lines\":10", 3000) != 0);
+    cstr_fmt(path, sizeof(path), "%s/plain.txt", lines_root);
+    CHECK(write_lines(path, 3) != 0);
+    CHECK(wait_ctl_has(env_ctl, c_stat_plain, "\"code_lines\":3", 3000) != 0);
+    cstr_fmt(path, sizeof(path), "%s/notes.txt", lines_root);
+    CHECK(os_file_remove(path) != 0);
+    CHECK(wait_ctl_has(env_ctl, c_stat_notes, "\"code\":\"not_found\"", 3000) != 0);
     CHECK(run_cmd(c_root_back, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(400);
 
@@ -562,6 +571,36 @@ int main(void) {
     CHECK(wait_ctl_has(env_ctl, c_status, "\"git_modified\":1", 4500) != 0);
     CHECK(run_cmd(c_root_back, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(400);
+
+    /* External nested create, move, size edit, and delete refresh the index without Rescan. */
+    char watch_dir[OS_PATH_MAX];
+    char watch_deep[OS_PATH_MAX];
+    char watch_file[OS_PATH_MAX];
+    char watch_moved[OS_PATH_MAX];
+    cstr_fmt(watch_dir, sizeof(watch_dir), "%s/watchDir", root);
+    cstr_fmt(watch_deep, sizeof(watch_deep), "%s/deep", watch_dir);
+    cstr_fmt(watch_file, sizeof(watch_file), "%s/deep.txt", watch_deep);
+    cstr_fmt(watch_moved, sizeof(watch_moved), "%s/moved.txt", watch_deep);
+    CHECK(os_dir_ensure(watch_deep) != 0);
+    CHECK(os_file_write_all(watch_file, "one\n", 4));
+    const char *c_watch_search[] = { FASTC_TREEMAP_BIN, "ctl", "search", "deep.txt", NULL };
+    const char *c_watch_stat_deep[] = { FASTC_TREEMAP_BIN, "ctl", "stat", "watchDir/deep/deep.txt", NULL };
+    const char *c_watch_stat_old[] = { FASTC_TREEMAP_BIN, "ctl", "stat", "watchDir/deep/deep.txt", NULL };
+    const char *c_watch_stat_moved[] = { FASTC_TREEMAP_BIN, "ctl", "stat", "watchDir/deep/moved.txt", NULL };
+    CHECK(wait_ctl_has(env_ctl, c_watch_search, "watchDir/deep/deep.txt", 4000) != 0);
+    CHECK(wait_ctl_has(env_ctl, c_watch_stat_deep, "\"bytes\":4", 3000) != 0);
+    CHECK(os_file_rename(watch_file, watch_moved) != 0);
+    CHECK(wait_ctl_has(env_ctl, c_watch_stat_old, "\"code\":\"not_found\"", 3000) != 0);
+    CHECK(wait_ctl_has(env_ctl, c_watch_stat_moved, "\"ok\":true", 3000) != 0);
+    CHECK(os_file_write_all(watch_moved, "one\ntwo\n", 8));
+    CHECK(wait_ctl_has(env_ctl, c_watch_stat_moved, "\"bytes\":8", 3000) != 0);
+    CHECK(os_file_remove(watch_moved) != 0);
+    CHECK(wait_ctl_has(env_ctl, c_watch_stat_moved, "\"code\":\"not_found\"", 3000) != 0);
+    const char *c_watch_stat_dirl[] = { FASTC_TREEMAP_BIN, "ctl", "stat", "watchDir/deep", NULL };
+    CHECK(os_dir_remove_tree(watch_deep) != 0);
+    CHECK(wait_ctl_has(env_ctl, c_watch_stat_dirl, "\"code\":\"not_found\"", 3000) != 0);
+    CHECK(os_dir_remove_tree(watch_dir) != 0);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"scanning\":false", 3000) != 0);
 
     /* Toolbar Open: built-in folder browser descends with Tab, typed paths resolve from root. */
     const char *c_open_click[] = { FASTC_TREEMAP_BIN, "ctl", "click", "1191", "22", NULL };

@@ -42,6 +42,7 @@ internal inline b32 os_file_stamp_eq(OsFileStamp a, OsFileStamp b) {
 }
 
 typedef struct OsDir         OsDir;
+typedef struct OsDirWatch    OsDirWatch;
 typedef struct OsMutex       OsMutex;
 typedef struct OsCond        OsCond;
 typedef struct OsBarrier     OsBarrier;
@@ -325,6 +326,17 @@ b32    os_dir_next(OsDir *dir, char *name_out, usize name_cap, b32 *out_is_dir);
  * Linux: single dirfd-relative statx/fstatat). Skips "." and "..". */
 b32    os_dir_next_stat(OsDir *dir, char *name_out, usize name_cap, OsStat *out_stat);
 void   os_dir_close(OsDir *dir);
+
+/* Recursive change notification for a directory tree.
+ * open() starts watching `root` (on Windows one recursive handle; on Linux an
+ * empty inotify instance). add() registers one directory; callers register
+ * every directory in the scanned tree, bounded. poll() returns 1 when any
+ * change occurred since the previous call, 0 otherwise. Open returns NULL
+ * where recursive watching is unavailable so callers can poll snapshots. */
+OsDirWatch *os_dir_watch_open(const char *root);
+b32    os_dir_watch_add(OsDirWatch *watch, const char *dir_path);
+i32    os_dir_watch_poll(OsDirWatch *watch);
+void   os_dir_watch_close(OsDirWatch *watch);
 b32    os_temp_dir_create(const char *name, char *out, usize cap);
 b32    os_dir_remove_tree(const char *path);
 
