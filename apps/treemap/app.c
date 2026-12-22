@@ -295,11 +295,34 @@ static void tm_mark_persist(AppState *st) {
     st->persist_dirty = 1;
 }
 
+static void tm_fav_resolve(const AppState *st, const char *path, char *out, u32 cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!path || !path[0]) return;
+    if (cstr_eq(path, ".") && st && st->root[0]) path = st->root;
+    i32 absolute = path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':');
+    if (absolute) {
+        cstr_fmt(out, cap, "%s", path);
+    } else if (st && st->root[0]) {
+        cstr_fmt(out, cap, "%s/%s", st->root, path);
+    } else {
+        cstr_fmt(out, cap, "%s", path);
+    }
+    usize len = (usize)cstr_len(out);
+    while (len > 1 && out[len - 1] == '/' && !(len == 3 && out[1] == ':')) {
+        out[len - 1] = '\0';
+        len--;
+    }
+}
+
 static i32 tm_is_favorite(const AppState *st, const char *path) {
-    if (!path) return 0;
+    if (!path || !path[0]) return 0;
+    char resolved[TM_APP_PATH_MAX];
+    tm_fav_resolve(st, path, resolved, sizeof(resolved));
+    if (!resolved[0]) return 0;
     i32 n = Clamp(0, st->fav_count, TM_APP_FAV_MAX);
     for (i32 i = 0; i < n; ++i) {
-        if (cstr_eq(st->favorites[i], path)) return 1;
+        if (cstr_eq(st->favorites[i], resolved)) return 1;
     }
     return 0;
 }
@@ -331,9 +354,12 @@ static void tm_recent_add(AppState *st, const char *path) {
 
 static void tm_fav_toggle(AppState *st, const char *path) {
     if (!path || !path[0]) return;
+    char resolved[TM_APP_PATH_MAX];
+    tm_fav_resolve(st, path, resolved, sizeof(resolved));
+    if (!resolved[0]) return;
     i32 n = Clamp(0, st->fav_count, TM_APP_FAV_MAX);
     for (i32 i = 0; i < n; ++i) {
-        if (cstr_eq(st->favorites[i], path)) {
+        if (cstr_eq(st->favorites[i], resolved)) {
             for (i32 j = i + 1; j < n; ++j) {
                 cstr_fmt(st->favorites[j - 1], sizeof(st->favorites[j - 1]), "%s", st->favorites[j]);
             }
@@ -343,7 +369,7 @@ static void tm_fav_toggle(AppState *st, const char *path) {
         }
     }
     if (n < TM_APP_FAV_MAX) {
-        cstr_fmt(st->favorites[n], sizeof(st->favorites[n]), "%s", path);
+        cstr_fmt(st->favorites[n], sizeof(st->favorites[n]), "%s", resolved);
         st->fav_count = n + 1;
         tm_mark_persist(st);
     }
@@ -387,6 +413,16 @@ static void tm_node_path(const TreemapServices *svc, const FileIndexSnapshot *sn
 static const char *tm_basename(const char *path) {
     const char *slash = cstr_find_last_char(path, '/');
     return slash ? slash + 1 : path;
+}
+
+static void tm_fav_toggle_feedback(AppState *st, const char *path, u64 now) {
+    char resolved[TM_APP_PATH_MAX];
+    tm_fav_resolve(st, path, resolved, sizeof(resolved));
+    tm_fav_toggle(st, path);
+    char msg[160];
+    cstr_fmt(msg, sizeof(msg), "%s %s", tm_is_favorite(st, resolved) ? "Pinned" : "Unpinned",
+             resolved[0] ? tm_basename(resolved) : "");
+    tm_set_toast(st, now, msg);
 }
 
 static i32 tm_ci_contains(const char *hay, const char *needle) {
@@ -989,7 +1025,13 @@ static void tm_persist_load(AppState *st, const TreemapServices *svc) {
     cstr_fmt(st->last_root, sizeof(st->last_root), "%s", p.last_root);
     st->fav_count = Clamp(0, p.fav_count, TM_APP_FAV_MAX);
     for (i32 i = 0; i < st->fav_count; ++i) {
-        cstr_fmt(st->favorites[i], sizeof(st->favorites[i]), "%s", p.favorites[i]);
+        const char *src = p.favorites[i];
+        i32 absolute = src[0] == '/' || src[0] == '\\' || (src[0] && src[1] == ':');
+        if (absolute || !p.last_root[0]) {
+            cstr_fmt(st->favorites[i], sizeof(st->favorites[i]), "%s", src);
+        } else {
+            cstr_fmt(st->favorites[i], sizeof(st->favorites[i]), "%s/%s", p.last_root, src);
+        }
     }
     st->recent_count = Clamp(0, p.recent_count, TM_APP_RECENT_MAX);
     for (i32 i = 0; i < st->recent_count; ++i) {
@@ -1636,7 +1678,7 @@ static void tm_execute_cmd(App *app, AppState *st, const TreemapServices *svc, i
         return;
     }
     if (id == TM_CFG_PIN) {
-        if (st->root[0]) tm_fav_toggle(st, st->root);
+        if (st->root[0]) tm_fav_toggle_feedback(st, st->root, now);
         return;
     }
     if (id == TM_CFG_OPEN_FOLDER) {

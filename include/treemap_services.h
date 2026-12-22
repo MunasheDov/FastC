@@ -39,6 +39,9 @@ typedef struct {
     i32 line_ready;
     i32 line_running;
     i32 tile_count;
+    i32 pinned;
+    i32 fav_count;
+    i32 recent_count;
     i32 theme;
     i32 theme_preview;
     i32 hidden_count;

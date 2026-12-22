@@ -417,6 +417,53 @@ int main(void) {
     CHECK(run_cmd(c_root_back, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(400);
 
+    /* Toolbar pin/unpin toggles with feedback; pinned folders open from the palette. */
+    const char *c_pin_btn[] = { FASTC_TREEMAP_BIN, "ctl", "click", "1083", "22", NULL };
+    const char *c_type_pinned[] = { FASTC_TREEMAP_BIN, "ctl", "type", "pinned folder:", NULL };
+    CHECK(run_cmd(c_pin_btn, env_ctl, out, sizeof(out)) == 0);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"pinned\":true", 1500) != 0);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"fav_count\":1") != NULL);
+    CHECK(run_cmd(c_root_lines, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(400);
+    CHECK(run_cmd(c_ctrl_p, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_type_pinned, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_pal_enter, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(350);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, root) != NULL);
+    CHECK(cstr_find(out, "\"pinned\":true") != NULL);
+    CHECK(run_cmd(c_pin_btn, env_ctl, out, sizeof(out)) == 0);
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"pinned\":false", 1500) != 0);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"fav_count\":0") != NULL);
+
+    /* Relative pins resolve against the current root and still open from another root. */
+    const char *c_pin_dir[] = { FASTC_TREEMAP_BIN, "ctl", "pin", "dirA", NULL };
+    char fav_dir[OS_PATH_MAX];
+    cstr_fmt(fav_dir, sizeof(fav_dir), "%s/dirA", root);
+    CHECK(run_cmd(c_pin_dir, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(200);
+    CHECK(run_cmd(c_root_lines, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(400);
+    CHECK(run_cmd(c_ctrl_p, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(250);
+    CHECK(run_cmd(c_type_pinned, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(300);
+    CHECK(run_cmd(c_pal_enter, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(350);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, fav_dir) != NULL);
+    const char *c_unpin_dir[] = { FASTC_TREEMAP_BIN, "ctl", "unpin", fav_dir, NULL };
+    CHECK(run_cmd(c_unpin_dir, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(200);
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"fav_count\":0") != NULL);
+    CHECK(run_cmd(c_root_back, env_ctl, out, sizeof(out)) == 0);
+    os_sleep_ms(400);
+
     /* Toolbar Open: built-in folder browser descends with Tab, typed paths resolve from root. */
     const char *c_open_click[] = { FASTC_TREEMAP_BIN, "ctl", "click", "1191", "22", NULL };
     const char *c_ctrl_a[] = { FASTC_TREEMAP_BIN, "ctl", "key", "ctrl+a", NULL };

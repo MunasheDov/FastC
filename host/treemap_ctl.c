@@ -827,6 +827,12 @@ static void ctl_cmd_status(StrBuf *sb) {
         j_bool(sb, ui.line_running != 0);
         j_key(sb, "tile_count");
         sb_u64(sb, (u64)(ui.tile_count >= 0 ? ui.tile_count : 0));
+        j_key(sb, "pinned");
+        j_bool(sb, ui.pinned != 0);
+        j_key(sb, "fav_count");
+        sb_u64(sb, (u64)(ui.fav_count >= 0 ? ui.fav_count : 0));
+        j_key(sb, "recent_count");
+        sb_u64(sb, (u64)(ui.recent_count >= 0 ? ui.recent_count : 0));
         j_key(sb, "theme");
         sb_u64(sb, (u64)(ui.theme >= 0 ? ui.theme : 0));
         j_key(sb, "theme_preview");

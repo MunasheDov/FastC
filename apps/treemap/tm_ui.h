@@ -20,6 +20,8 @@ enum {
     TM_PAL_SET_GIT_CHROMA = 2012,
     TM_PAL_SET_CHROMA_BOOST = 2013,
     TM_PAL_ID_UNHIDE_BASE = 3000,
+    TM_PAL_ID_FAV_BASE = 4000,
+    TM_PAL_ID_RECENT_BASE = 5000,
 };
 
 static const char *const TM_METRIC_LABELS[TM_METRIC_COUNT] = {
@@ -1145,12 +1147,20 @@ static void tm_ui_toolbar(App *app, AppState *st, const TreemapServices *svc,
         undo_commit(app);
         tm_mark_persist(st);
     }
-    UIWidget *pin = ui_icon_toggle_button(app, "tm_pin_btn", UI_ICON_PIN_UP,
-                                          tm_is_favorite(st, st->root), "Pin or unpin current folder");
+    b32 pinned = tm_is_favorite(st, st->root) ? 1 : 0;
+    UIWidget *pin = ui_icon_toggle_button(app, "tm_pin_btn", UI_ICON_PIN_UP, pinned,
+                                          pinned ? "Unpin current folder (pinned folders open from start screen and palette)"
+                                                 : "Pin current folder (pinned folders open from start screen and palette)");
     pin->width = ui_px(30.0f);
     pin->height = ui_px(30.0f);
+    if (pinned) {
+        pin->color = ui_theme()->accent_fill;
+        pin->color_hot = ui_theme()->accent_fill;
+    }
     tm_ui_disable(pin, blocked || !st->root[0]);
-    if (tm_ui_clicked(app, st, pin) && st->root[0]) tm_fav_toggle(st, st->root);
+    if (tm_ui_clicked(app, st, pin) && st->root[0]) {
+        tm_fav_toggle_feedback(st, st->root, tm_now_ms(&app->input));
+    }
     UIWidget *ref = ui_icon_button(app, "tm_refresh_btn", UI_ICON_REFRESH, UI_ROLE_QUIET,
                                    "Rescan folder (R)");
     ref->width = ui_px(30.0f);
@@ -2578,6 +2588,36 @@ static void tm_ui_palette(App *app, AppState *st, const TreemapServices *svc, u6
     items[n].float_step = 0.05f;
     items[n].float_fmt = "%.2fx";
     n++;
+    static char g_pal_fav_labels[TM_APP_FAV_MAX][TM_APP_PATH_MAX + 32];
+    i32 fav_n = Clamp(0, st->fav_count, TM_APP_FAV_MAX);
+    for (i32 fi = 0; fi < fav_n && n < 127; ++fi) {
+        if (!st->favorites[fi][0]) continue;
+        cstr_fmt(g_pal_fav_labels[fi], sizeof(g_pal_fav_labels[fi]),
+                 "Pinned folder: %s", st->favorites[fi]);
+        MemoryZero(&items[n], sizeof(items[n]));
+        items[n].label = g_pal_fav_labels[fi];
+        items[n].hint = "Open pinned folder";
+        items[n].category = "Pinned";
+        items[n].id = TM_PAL_ID_FAV_BASE + fi;
+        items[n].kind = UI_PAL_ACTION;
+        items[n].is_dir = 1;
+        n++;
+    }
+    static char g_pal_recent_labels[TM_APP_RECENT_MAX][TM_APP_PATH_MAX + 32];
+    i32 recent_n = Clamp(0, st->recent_count, TM_APP_RECENT_MAX);
+    for (i32 ri = 0; ri < recent_n && n < 127; ++ri) {
+        if (!st->recents[ri][0]) continue;
+        cstr_fmt(g_pal_recent_labels[ri], sizeof(g_pal_recent_labels[ri]),
+                 "Recent folder: %s", st->recents[ri]);
+        MemoryZero(&items[n], sizeof(items[n]));
+        items[n].label = g_pal_recent_labels[ri];
+        items[n].hint = "Open recent folder";
+        items[n].category = "Recent";
+        items[n].id = TM_PAL_ID_RECENT_BASE + ri;
+        items[n].kind = UI_PAL_ACTION;
+        items[n].is_dir = 1;
+        n++;
+    }
     for (i32 i = 0; i < g_pal_count && n < 127; ++i) {
         MemoryZero(&items[n], sizeof(items[n]));
         items[n].label = g_pal_items[i].path;
@@ -2625,9 +2665,23 @@ static void tm_ui_palette(App *app, AppState *st, const TreemapServices *svc, u6
         tm_ui_reset_previews(st);
         tm_ui_apply_theme(st);
         ui_focus(app, NULL);
-        if (id >= TM_PAL_ID_UNHIDE_BASE) {
+        if (id >= TM_PAL_ID_UNHIDE_BASE && id < TM_PAL_ID_UNHIDE_BASE + TM_HIDDEN_MAX) {
             tm_hidden_remove_at(app, st, id - TM_PAL_ID_UNHIDE_BASE);
-        } else if (id >= TM_PAL_ID_FILE_BASE) {
+        } else if (id >= TM_PAL_ID_FAV_BASE && id < TM_PAL_ID_FAV_BASE + TM_APP_FAV_MAX) {
+            i32 idx = id - TM_PAL_ID_FAV_BASE;
+            if (idx >= 0 && idx < Clamp(0, st->fav_count, TM_APP_FAV_MAX) && st->favorites[idx][0]) {
+                if (!tm_open_root(st, svc, st->favorites[idx], now_ms)) {
+                    tm_toast_tone(st, now_ms, UI_ROLE_DANGER, "That pinned folder is unavailable");
+                }
+            }
+        } else if (id >= TM_PAL_ID_RECENT_BASE && id < TM_PAL_ID_RECENT_BASE + TM_APP_RECENT_MAX) {
+            i32 idx = id - TM_PAL_ID_RECENT_BASE;
+            if (idx >= 0 && idx < Clamp(0, st->recent_count, TM_APP_RECENT_MAX) && st->recents[idx][0]) {
+                if (!tm_open_root(st, svc, st->recents[idx], now_ms)) {
+                    tm_toast_tone(st, now_ms, UI_ROLE_DANGER, "That recent folder is unavailable");
+                }
+            }
+        } else if (id >= TM_PAL_ID_FILE_BASE && id < TM_PAL_ID_FILE_BASE + TM_PAL_MAX) {
             i32 idx = id - TM_PAL_ID_FILE_BASE;
             if (idx >= 0 && idx < g_pal_count) {
                 char path[TM_APP_PATH_MAX];
@@ -2883,7 +2937,7 @@ static void tm_ui_context_menu(App *app, AppState *st, const TreemapServices *sv
     } else if (picked == 14) {
         tm_submit_simple(st, svc, TM_FILEOP_LAUNCH, st->menu_path, "", now_ms);
     } else if (picked == 15) {
-        tm_fav_toggle(st, st->menu_path);
+        tm_fav_toggle_feedback(st, st->menu_path, now_ms);
     } else if (picked == 16) {
         tm_hidden_add(app, st, st->menu_path);
     } else if (picked == 17) {
@@ -3085,6 +3139,9 @@ static void tm_ui_frame(App *app, AppState *st) {
         ui.line_ready = (st->index_gen && g_line_gen == st->index_gen) ? 1 : 0;
         ui.line_running = (svc->lines && svc->lines->running) ? svc->lines->running() : 0;
         ui.tile_count = (i32)g_tile_count;
+        ui.pinned = tm_is_favorite(st, st->root) ? 1 : 0;
+        ui.fav_count = st->fav_count;
+        ui.recent_count = st->recent_count;
         ui.theme = st->theme_idx;
         ui.theme_preview = st->theme_preview;
         ui.hidden_count = st->hidden_count;
