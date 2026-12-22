@@ -208,7 +208,6 @@ static i32 g_color_theme = -1;
 static f32 g_find_pulse_t;
 static u64 g_git_data_rev;
 static u8 g_git_status_node[TM_INDEX_MAX_NODES];
-static u8 g_git_dir_status[TM_INDEX_MAX_NODES];
 static u32 g_git_add_node[TM_INDEX_MAX_NODES];
 static u32 g_git_del_node[TM_INDEX_MAX_NODES];
 static u32 g_git_dirty_count[TM_INDEX_MAX_NODES];
@@ -222,6 +221,9 @@ static i32 g_browse_have;
 static u32 g_line_counts[TM_INDEX_MAX_NODES];
 static u64 g_line_gen;
 static u64 g_line_rev;
+static TmLensNode g_lens_nodes[TM_INDEX_MAX_NODES];
+static TmLensSummary g_lens_sum;
+static u64 g_lens_gen;
 static i32 g_label_valid;
 static i32 g_label_lens = -1;
 static i32 g_label_metric = -1;
@@ -505,14 +507,67 @@ static void tm_dir_neutral_colors(i32 depth, DrawColor *body, DrawColor *hdr, Dr
     *border = tm_color_lch(dark_bdr + d * 0.018f, 0.030f, 248.0f, 255);
 }
 
-static void tm_dir_wrapper_colors(i32 lens, i32 depth, i32 rank, i32 subdep,
+static DrawColor tm_coupling_color(i32 bucket, i32 light);
+static DrawColor tm_lint_ramp_color(i32 bucket, i32 light);
+static DrawColor tm_git_base_color(u32 status, i32 light);
+
+static f32 tm_repeat_fraction(const TmLensNode *ln) {
+    return (ln && ln->repeat_total) ? Min(1.0f, (f32)ln->repeat_tokens / (f32)ln->repeat_total) : 0.0f;
+}
+
+static void tm_repeat_counts(StrBuf *sb, const TmLensNode *ln) {
+    if (!ln || !ln->repeat_kind) {
+        sb_cstr(sb, "unknown");
+        return;
+    }
+    sb_fmt(sb, "%u/%u", ln->repeat_tokens, ln->repeat_total);
+}
+
+static void tm_lint_summary_text(const TmLensNode *ln, char *out, u32 cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!ln || ln->lint_checked == 0) {
+        cstr_fmt(out, cap, "not linted (non-C/H)");
+        return;
+    }
+    if (ln->lint_checked == 3) {
+        cstr_fmt(out, cap, "excluded by style_check (SKIP_DIRS)");
+        return;
+    }
+    const char *suffix = "";
+    if (ln->lint_checked == 2) suffix = " \xc2\xb7 libc/POSIX accepted by style_check (OS_LAYER_FILES)";
+    else if (ln->lint_checked == 5) suffix = " \xc2\xb7 POSIX includes accepted by style_check (OS_TEST_HARNESS_FILES)";
+    else if (ln->lint_checked == 4) suffix = " \xc2\xb7 legacy_types/raw_long accepted by style_check";
+    if (ln->lint_total == 0) {
+        cstr_fmt(out, cap, "clean (0 violations)%s", suffix);
+    } else {
+        cstr_fmt(out, cap, "%u %s%s", (u32)ln->lint_total,
+                 ln->lint_total == 1 ? "violation" : "violations", suffix);
+    }
+}
+
+static DrawColor tm_repeat_color(const TmLensNode *ln, i32 light) {
+    if (!ln || !ln->repeat_kind) return ui_theme()->sunken_bg;
+    i32 bucket = (i32)(tm_repeat_fraction(ln) * 64.0f + 0.5f);
+    return tm_coupling_color(bucket, light);
+}
+
+static void tm_dir_wrapper_colors(const AppState *st, const FileIndexSnapshot *snap, u32 node,
+                                  i32 lens, i32 depth, i32 rank, i32 subdep,
                                   DrawColor *body, DrawColor *hdr, DrawColor *border) {
     i32 dep = Clamp(0, depth, 5);
+    i32 light = ui_theme()->is_light ? 1 : 0;
+    DrawColor neutral_body;
+    DrawColor neutral_hdr;
+    DrawColor neutral_border;
+    tm_dir_neutral_colors(dep, &neutral_body, &neutral_hdr, &neutral_border);
+    const TmLensNode *ln = NULL;
+    if (snap && node < TM_INDEX_MAX_NODES && g_lens_gen == snap->generation) ln = &g_lens_nodes[node];
     if (lens == TREEMAP_LENS_DIRECTORY) {
         i32 r = rank < 0 ? 0 : rank;
         f32 hue = tm_dir_hue_deg(r, subdep);
         f32 d = (f32)dep;
-        if (ui_theme()->is_light) {
+        if (light) {
             *body = tm_color_lch(0.945f - d * 0.018f, 0.022f, hue, 255);
             *hdr = tm_color_lch(0.892f - d * 0.016f, 0.044f, hue, 255);
             *border = tm_color_lch(0.735f - d * 0.018f, 0.062f, hue, 255);
@@ -523,7 +578,50 @@ static void tm_dir_wrapper_colors(i32 lens, i32 depth, i32 rank, i32 subdep,
         }
         return;
     }
-    tm_dir_neutral_colors(dep, body, hdr, border);
+    if (lens == TREEMAP_LENS_REPETITION) {
+        DrawColor rc = tm_repeat_color(ln, light);
+        *body = oklab_lerp(neutral_body, rc, 0.2f);
+        *hdr = rc;
+        *border = neutral_border;
+        return;
+    }
+    if (lens == TREEMAP_LENS_GIT_DIFF && st->git_repo && snap && node < snap->node_count &&
+        g_git_dirty_count[node] > 0) {
+        i32 status = Clamp(0, (i32)g_git_status_node[node], TM_GIT_CONFLICT);
+        DrawColor accent = tm_git_base_color((u32)status, light);
+        *body = oklab_lerp(neutral_body, accent, light ? 0.22f : 0.14f);
+        *hdr = oklab_lerp(neutral_hdr, accent, light ? 0.42f : 0.34f);
+        *border = oklab_lerp(neutral_border, accent, light ? 0.58f : 0.55f);
+        return;
+    }
+    if (lens == TREEMAP_LENS_LINTER && ln && ln->lint_total > 0) {
+        u32 max_v = g_lens_sum.lint_max_file > 0 ? g_lens_sum.lint_max_file : 1u;
+        u32 scale_max = Max(max_v, 24u);
+        f32 ratio = oklab__log2f(1.0f + (f32)ln->lint_total) /
+                    oklab__log2f(1.0f + (f32)(scale_max * 2u));
+        i32 bucket = Clamp(0, (i32)(Clamp(0.0f, ratio, 1.0f) * 64.0f + 0.5f), 64);
+        DrawColor accent = tm_lint_ramp_color(bucket, light);
+        *body = oklab_lerp(neutral_body, accent, light ? 0.22f : 0.14f);
+        *hdr = oklab_lerp(neutral_hdr, accent, light ? 0.42f : 0.34f);
+        *border = oklab_lerp(neutral_border, accent, light ? 0.58f : 0.55f);
+        return;
+    }
+    if (lens == TREEMAP_LENS_LINTER && ln && ln->lint_checked == 3) {
+        f32 d = (f32)dep;
+        if (light) {
+            *body = tm_color_lch(0.925f - d * 0.016f, 0.006f, 245.0f, 255);
+            *hdr = tm_color_lch(0.875f - d * 0.015f, 0.008f, 245.0f, 255);
+            *border = tm_color_lch(0.745f - d * 0.015f, 0.010f, 245.0f, 255);
+        } else {
+            *body = tm_color_lch(0.28f + d * 0.020f, 0.004f, 245.0f, 255);
+            *hdr = tm_color_lch(0.36f + d * 0.018f, 0.005f, 245.0f, 255);
+            *border = tm_color_lch(0.50f + d * 0.015f, 0.006f, 245.0f, 255);
+        }
+        return;
+    }
+    *body = neutral_body;
+    *hdr = neutral_hdr;
+    *border = neutral_border;
 }
 
 static DrawColor tm_ramp4_color(const Oklab stops[4], f32 s1, f32 s2, f32 pos) {
@@ -554,7 +652,12 @@ static DrawColor tm_ramp4_color(const Oklab stops[4], f32 s1, f32 s2, f32 pos) {
     return oklab_to_srgb(sample, 255);
 }
 
-static DrawColor tm_heat_color(f32 t, i32 light) {
+static DrawColor tm_ramp4_bucket(const Oklab stops[4], f32 s1, f32 s2, i32 bucket) {
+    i32 b = Clamp(0, bucket, 64);
+    return tm_ramp4_color(stops, s1, s2, (f32)b / 64.0f);
+}
+
+static DrawColor tm_heat_color(i32 bucket, i32 light) {
     Oklab stops[4];
     if (light) {
         stops[0] = oklab_from_lch(0.91f, 0.008f, tm_deg_to_rad(85.0f));
@@ -567,10 +670,10 @@ static DrawColor tm_heat_color(f32 t, i32 light) {
         stops[2] = oklab_from_lch(0.55f, 0.135f, tm_deg_to_rad(74.0f));
         stops[3] = oklab_from_lch(0.60f, 0.175f, tm_deg_to_rad(32.0f));
     }
-    return tm_ramp4_color(stops, 0.33f, 0.68f, t);
+    return tm_ramp4_bucket(stops, 0.33f, 0.68f, bucket);
 }
 
-static DrawColor tm_recency_color(f32 t, i32 light) {
+static DrawColor tm_recency_color(i32 bucket, i32 light) {
     Oklab stops[4];
     if (light) {
         stops[0] = oklab_from_lch(0.91f, 0.008f, tm_deg_to_rad(85.0f));
@@ -583,7 +686,71 @@ static DrawColor tm_recency_color(f32 t, i32 light) {
         stops[2] = oklab_from_lch(0.48f, 0.095f, tm_deg_to_rad(194.0f));
         stops[3] = oklab_from_lch(0.58f, 0.135f, tm_deg_to_rad(158.0f));
     }
-    return tm_ramp4_color(stops, 0.34f, 0.68f, t);
+    return tm_ramp4_bucket(stops, 0.34f, 0.68f, bucket);
+}
+
+static DrawColor tm_coupling_color(i32 bucket, i32 light) {
+    Oklab stops[4];
+    if (light) {
+        stops[0] = oklab_from_lch(0.91f, 0.008f, tm_deg_to_rad(85.0f));
+        stops[1] = oklab_from_lch(0.86f, 0.062f, tm_deg_to_rad(222.0f));
+        stops[2] = oklab_from_lch(0.81f, 0.115f, tm_deg_to_rad(315.0f));
+        stops[3] = oklab_from_lch(0.74f, 0.150f, tm_deg_to_rad(15.0f));
+    } else {
+        stops[0] = oklab_from_lch(0.30f, 0.015f, tm_deg_to_rad(252.0f));
+        stops[1] = oklab_from_lch(0.41f, 0.072f, tm_deg_to_rad(222.0f));
+        stops[2] = oklab_from_lch(0.51f, 0.135f, tm_deg_to_rad(315.0f));
+        stops[3] = oklab_from_lch(0.59f, 0.170f, tm_deg_to_rad(15.0f));
+    }
+    return tm_ramp4_bucket(stops, 0.33f, 0.68f, bucket);
+}
+
+static DrawColor tm_lint_ramp_color(i32 bucket, i32 light) {
+    Oklab stops[4];
+    if (light) {
+        stops[0] = oklab_from_lch(0.86f, 0.090f, tm_deg_to_rad(84.0f));
+        stops[1] = oklab_from_lch(0.82f, 0.125f, tm_deg_to_rad(62.0f));
+        stops[2] = oklab_from_lch(0.78f, 0.150f, tm_deg_to_rad(38.0f));
+        stops[3] = oklab_from_lch(0.73f, 0.165f, tm_deg_to_rad(24.0f));
+    } else {
+        stops[0] = oklab_from_lch(0.50f, 0.115f, tm_deg_to_rad(84.0f));
+        stops[1] = oklab_from_lch(0.57f, 0.150f, tm_deg_to_rad(62.0f));
+        stops[2] = oklab_from_lch(0.56f, 0.180f, tm_deg_to_rad(38.0f));
+        stops[3] = oklab_from_lch(0.52f, 0.195f, tm_deg_to_rad(24.0f));
+    }
+    return tm_ramp4_bucket(stops, 0.33f, 0.68f, bucket);
+}
+
+static DrawColor tm_lint_flat_color(u8 checked, i32 light) {
+    UIThemeId tid = ui_theme_active_id();
+    if (light) {
+        if (checked == 0) return tm_color_lch(0.920f, 0.006f, 85.0f, 255);
+        if (checked == 3) return tm_color_lch(0.885f, 0.008f, 245.0f, 255);
+        if (checked == 2 || checked == 4 || checked == 5) return tm_color_lch(0.855f, 0.012f, 245.0f, 255);
+        return tm_color_lch(0.870f, 0.052f, 178.0f, 255);
+    }
+    f32 none_l = (tid == UI_THEME_HIGH_CONTRAST) ? 0.18f : (tid == UI_THEME_MIDNIGHT ? 0.22f : 0.30f);
+    if (checked == 0) return tm_color_lch(none_l + 0.05f, 0.005f, 245.0f, 255);
+    if (checked == 3) return tm_color_lch(0.43f, 0.004f, 245.0f, 255);
+    if (checked == 2 || checked == 4 || checked == 5) return tm_color_lch(0.51f, 0.006f, 245.0f, 255);
+    return tm_color_lch(0.44f, 0.048f, 178.0f, 255);
+}
+
+static DrawColor tm_git_base_color(u32 status, i32 light) {
+    UIThemeId tid = ui_theme_active_id();
+    if (light) {
+        if (status == TM_GIT_MODIFIED) return tm_color_lch(0.820f, 0.115f, 76.0f, 255);
+        if (status == TM_GIT_ADDED) return tm_color_lch(0.830f, 0.105f, 152.0f, 255);
+        if (status == TM_GIT_UNTRACKED) return tm_color_lch(0.840f, 0.095f, 226.0f, 255);
+        if (status == TM_GIT_CONFLICT) return tm_color_lch(0.790f, 0.145f, 28.0f, 255);
+        return tm_color_lch(0.915f, 0.008f, 85.0f, 255);
+    }
+    f32 none_l = (tid == UI_THEME_HIGH_CONTRAST) ? 0.18f : (tid == UI_THEME_MIDNIGHT ? 0.22f : 0.30f);
+    if (status == TM_GIT_MODIFIED) return tm_color_lch(0.56f, 0.145f, 76.0f, 255);
+    if (status == TM_GIT_ADDED) return tm_color_lch(0.54f, 0.135f, 152.0f, 255);
+    if (status == TM_GIT_UNTRACKED) return tm_color_lch(0.52f, 0.115f, 226.0f, 255);
+    if (status == TM_GIT_CONFLICT) return tm_color_lch(0.54f, 0.175f, 28.0f, 255);
+    return tm_color_lch(none_l, 0.014f, 250.0f, 255);
 }
 
 static void tm_metric_text(const FileIndexNode *n, f64 weight, i32 metric, char *out, u32 cap) {
@@ -601,18 +768,43 @@ static void tm_metric_text(const FileIndexNode *n, f64 weight, i32 metric, char 
 
 static DrawColor tm_filetype_key_color(const char *name, i32 is_bin, i32 light, f32 cboost) {
     const char *dot = cstr_find_last_char(name, '.');
+    const char *src = dot ? dot : (name ? name : "");
     char key[24];
-    key[0] = '\0';
-    if (dot && dot[1]) {
-        usize n = (usize)cstr_len(dot);
-        if (n >= sizeof(key)) n = sizeof(key) - 1;
-        for (usize i = 0; i < n; ++i) {
-            u8 c = (u8)dot[i];
-            key[i] = (char)((c >= 'A' && c <= 'Z') ? c + 32 : c);
-        }
-        key[n] = '\0';
+    usize n = 0;
+    while (src[n] && n + 1 < sizeof(key)) {
+        u8 c = (u8)src[n];
+        if (c >= 'A' && c <= 'Z') c = (u8)(c - 'A' + 'a');
+        key[n] = (char)c;
+        n++;
     }
-    f32 hue = tm_stable_hue_deg(key[0] ? key : name);
+    key[n] = '\0';
+    const char *lookup_key = key[0] ? key : (name ? name : "");
+    static const struct {
+        const char *ext;
+        f32 hue;
+        f32 chroma;
+    } rules[] = {
+        { ".c", 248.0f, 0.112f }, { ".cc", 248.0f, 0.112f },
+        { ".cpp", 248.0f, 0.112f }, { ".cxx", 248.0f, 0.112f },
+        { ".h", 194.0f, 0.102f }, { ".hpp", 194.0f, 0.102f },
+        { ".py", 148.0f, 0.108f }, { ".sh", 148.0f, 0.108f },
+        { ".mk", 148.0f, 0.108f }, { "makefile", 148.0f, 0.108f },
+        { ".md", 68.0f, 0.104f }, { ".txt", 68.0f, 0.104f },
+        { ".json", 306.0f, 0.105f }, { ".toml", 306.0f, 0.105f },
+        { ".yaml", 306.0f, 0.105f }, { ".yml", 306.0f, 0.105f },
+        { ".rs", 32.0f, 0.112f }, { ".go", 216.0f, 0.108f },
+        { ".js", 92.0f, 0.105f }, { ".ts", 232.0f, 0.110f },
+    };
+    for (usize i = 0; i < ArrayCount(rules); ++i) {
+        if (!cstr_match(lookup_key, rules[i].ext)) continue;
+        f32 base_c = rules[i].chroma > 0.0f ? rules[i].chroma : 0.105f;
+        f32 chroma = light ? Clamp(0.030f, base_c * 0.76f * cboost, 0.15f)
+                           : Clamp(0.04f, base_c * cboost, 0.21f);
+        f32 L = light ? (is_bin ? 0.875f : 0.835f)
+                      : (is_bin ? 0.41f : 0.475f);
+        return tm_color_lch(L, chroma, rules[i].hue, 255);
+    }
+    f32 hue = tm_stable_hue_deg(lookup_key);
     if (light) {
         if (is_bin) return tm_color_lch(0.885f, Clamp(0.015f, 0.025f * cboost, 0.07f), hue, 255);
         return tm_color_lch(0.838f, Clamp(0.032f, 0.078f * cboost, 0.145f), hue, 255);
@@ -622,11 +814,11 @@ static DrawColor tm_filetype_key_color(const char *name, i32 is_bin, i32 light, 
 }
 
 static const char *tm_git_status_label(u32 status) {
-    if (status == TM_GIT_MODIFIED) return "modified";
-    if (status == TM_GIT_ADDED) return "added";
-    if (status == TM_GIT_UNTRACKED) return "untracked";
-    if (status == TM_GIT_CONFLICT) return "conflict";
-    return "";
+    if (status == TM_GIT_MODIFIED) return "Modified";
+    if (status == TM_GIT_ADDED) return "Added";
+    if (status == TM_GIT_UNTRACKED) return "Untracked";
+    if (status == TM_GIT_CONFLICT) return "Conflict";
+    return "Clean";
 }
 
 
@@ -698,10 +890,8 @@ static DrawColor tm_git_modified_color(const AppState *st, f32 mag_t, f32 net_ba
 
 static DrawColor tm_git_color(const AppState *st, u32 status, u32 added, u32 deleted) {
     i32 light = ui_theme()->is_light ? 1 : 0;
-    if (!st->git_repo) {
-        return light ? tm_color_lch(0.915f, 0.008f, 85.0f, 255)
-                     : tm_color_lch(0.30f, 0.014f, 250.0f, 255);
-    }
+    if (!st->git_repo) return tm_git_base_color(TM_GIT_NONE, light);
+    f32 cboost = Clamp(0.60f, st->chroma_boost > 0.0f ? st->chroma_boost : 1.0f, 1.50f);
     if (status == TM_GIT_MODIFIED) {
         u32 total = added + deleted;
         f32 mag_t = 0.14f;
@@ -718,22 +908,30 @@ static DrawColor tm_git_color(const AppState *st, u32 status, u32 added, u32 del
     }
     if (status == TM_GIT_ADDED || status == TM_GIT_UNTRACKED) {
         u32 total = added + deleted;
-        f32 mag_t = (total > 0 && g_git_max_diff > 0)
-            ? (oklab__log2f(1.0f + (f32)total) / Max(0.001f, oklab__log2f(1.0f + (f32)g_git_max_diff)))
+        u32 max_tot = g_git_max_diff;
+        if (total > max_tot) max_tot = total;
+        f32 mag_t = (total > 0 && max_tot > 0)
+            ? (oklab__log2f(1.0f + (f32)total) / Max(0.001f, oklab__log2f(1.0f + (f32)max_tot)))
             : 0.45f;
         f32 hue = status == TM_GIT_ADDED ? 152.0f : 224.0f;
         f32 L = light ? Clamp(0.74f, 0.87f - 0.11f * mag_t, 0.88f)
                       : Clamp(0.42f, 0.45f + 0.14f * mag_t, 0.64f);
-        f32 C = light ? Clamp(0.055f, 0.075f + 0.055f * mag_t, 0.16f)
-                      : Clamp(0.065f, 0.095f + 0.060f * mag_t, 0.19f);
+        f32 C = light ? Clamp(0.055f, (0.075f + 0.055f * mag_t) * cboost, 0.16f)
+                      : Clamp(0.065f, (0.095f + 0.060f * mag_t) * cboost, 0.19f);
         return tm_color_lch(L, C, hue, 255);
     }
-    if (status == TM_GIT_CONFLICT) {
-        return light ? tm_color_lch(0.79f, 0.145f, 28.0f, 255)
-                     : tm_color_lch(0.54f, 0.175f, 28.0f, 255);
+    DrawColor c = tm_git_base_color(status, light);
+    return (status != TM_GIT_NONE && cboost != 1.0f) ? oklab_adjust(c, 0.0f, cboost) : c;
+}
+
+static u32 tm_git_status_priority(u32 status) {
+    switch (status) {
+        case TM_GIT_CONFLICT: return 4;
+        case TM_GIT_MODIFIED: return 3;
+        case TM_GIT_ADDED: return 2;
+        case TM_GIT_UNTRACKED: return 1;
+        default: return 0;
     }
-    return light ? tm_color_lch(0.915f, 0.008f, 85.0f, 255)
-                 : tm_color_lch(0.30f, 0.014f, 250.0f, 255);
 }
 
 static void tm_git_sync_data(const TreemapServices *svc, const FileIndexSnapshot *snap, u32 count) {
@@ -744,7 +942,6 @@ static void tm_git_sync_data(const TreemapServices *svc, const FileIndexSnapshot
     if (count > TM_INDEX_MAX_NODES) count = TM_INDEX_MAX_NODES;
     if (count > 0) {
         MemoryZero(g_git_status_node, count);
-        MemoryZero(g_git_dir_status, count);
         MemoryZero(g_git_add_node, sizeof(u32) * count);
         MemoryZero(g_git_del_node, sizeof(u32) * count);
         MemoryZero(g_git_dirty_count, sizeof(u32) * count);
@@ -755,6 +952,9 @@ static void tm_git_sync_data(const TreemapServices *svc, const FileIndexSnapshot
     g_git_max_commits = 0;
     MemoryZeroStruct(&g_git_sum_app);
     i32 repo = svc->preview->git_summary ? svc->preview->git_summary(&g_git_sum_app) : 0;
+    u32 max_modified_diff = 0;
+    u32 max_any_diff = 0;
+    i32 lens_ready = g_lens_gen == snap->generation;
     if (repo && svc->preview->git_file) {
         for (u32 i = 1; i < count; ++i) {
             if (snap->nodes[i].flags & TM_NODE_DIR) continue;
@@ -764,35 +964,44 @@ static void tm_git_sync_data(const TreemapServices *svc, const FileIndexSnapshot
             TmGitFileInfo info;
             MemoryZeroStruct(&info);
             if (!svc->preview->git_file(path, &info)) continue;
-            g_git_commits_node[i] = info.commits;
+            u32 commits = info.commits > 65535u ? 65535u : info.commits;
+            u32 added = info.added > 65535u ? 65535u : info.added;
+            u32 deleted = info.deleted > 65535u ? 65535u : info.deleted;
+            if (info.status == TM_GIT_UNTRACKED && added == 0 && deleted == 0 &&
+                lens_ready && i < TM_INDEX_MAX_NODES && g_lens_nodes[i].lines > 0) {
+                added = g_lens_nodes[i].lines > 65535u ? 65535u : g_lens_nodes[i].lines;
+            }
+            g_git_commits_node[i] = commits;
             g_git_last_node[i] = info.last_commit;
-            if (info.commits > g_git_max_commits) g_git_max_commits = info.commits;
+            if (commits > g_git_max_commits) g_git_max_commits = commits;
             if (info.status != TM_GIT_NONE) {
                 g_git_status_node[i] = (u8)info.status;
-                g_git_add_node[i] = info.added;
-                g_git_del_node[i] = info.deleted;
+                g_git_add_node[i] = added;
+                g_git_del_node[i] = deleted;
                 g_git_dirty_count[i] = 1;
-                u32 tot = info.added + info.deleted;
-                if (tot > g_git_max_diff) g_git_max_diff = tot;
+                u32 tot = added + deleted;
+                if (info.status == TM_GIT_MODIFIED && tot > max_modified_diff) max_modified_diff = tot;
+                if (tot > max_any_diff) max_any_diff = tot;
             }
         }
     }
+    g_git_max_diff = max_modified_diff > 0 ? max_modified_diff : max_any_diff;
     for (u32 i = count; i > 1; --i) {
         u32 idx = i - 1;
         u32 parent = snap->nodes[idx].parent;
         if (parent == 0xffffffffu || parent >= count) continue;
-        if (g_git_status_node[idx] > g_git_status_node[parent]) {
+        if (tm_git_status_priority(g_git_status_node[idx]) > tm_git_status_priority(g_git_status_node[parent])) {
             g_git_status_node[parent] = g_git_status_node[idx];
         }
-        if (g_git_dirty_count[parent] > 0xffffffffu - g_git_dirty_count[idx])
-            g_git_dirty_count[parent] = 0xffffffffu;
-        else g_git_dirty_count[parent] += g_git_dirty_count[idx];
-        if (g_git_add_node[parent] > 0xffffffffu - g_git_add_node[idx])
-            g_git_add_node[parent] = 0xffffffffu;
-        else g_git_add_node[parent] += g_git_add_node[idx];
-        if (g_git_del_node[parent] > 0xffffffffu - g_git_del_node[idx])
-            g_git_del_node[parent] = 0xffffffffu;
-        else g_git_del_node[parent] += g_git_del_node[idx];
+        u32 dirty = g_git_dirty_count[parent] + g_git_dirty_count[idx];
+        g_git_dirty_count[parent] = dirty > 65535u ? 65535u : dirty;
+        u32 commits = g_git_commits_node[parent] + g_git_commits_node[idx];
+        g_git_commits_node[parent] = commits > 65535u ? 65535u : commits;
+        u32 added = g_git_add_node[parent] + g_git_add_node[idx];
+        g_git_add_node[parent] = added > 65535u ? 65535u : added;
+        u32 deleted = g_git_del_node[parent] + g_git_del_node[idx];
+        g_git_del_node[parent] = deleted > 65535u ? 65535u : deleted;
+        if (g_git_last_node[idx] > g_git_last_node[parent]) g_git_last_node[parent] = g_git_last_node[idx];
     }
     g_color_serial++;
     if (g_color_serial == 0) g_color_serial = 1;
@@ -801,17 +1010,17 @@ static void tm_git_sync_data(const TreemapServices *svc, const FileIndexSnapshot
 
 static void tm_relative_age(u32 now, u32 stamp, char *out, u32 cap) {
     out[0] = '\0';
-    if (stamp == 0 || now == 0) {
-        cstr_fmt(out, cap, "%s", stamp == 0 ? "untracked" : "unknown");
+    if (stamp == 0) {
+        cstr_fmt(out, cap, "uncommitted");
         return;
     }
     u32 age = now > stamp ? now - stamp : 0;
-    if (age < 60u) cstr_fmt(out, cap, "just now");
-    else if (age < 3600u) cstr_fmt(out, cap, "%u min ago", age / 60u);
-    else if (age < 86400u) cstr_fmt(out, cap, "%u h ago", age / 3600u);
-    else if (age < 30u * 86400u) cstr_fmt(out, cap, "%u d ago", age / 86400u);
-    else if (age < 365u * 86400u) cstr_fmt(out, cap, "%u mo ago", age / (30u * 86400u));
-    else cstr_fmt(out, cap, "%u y ago", age / (365u * 86400u));
+    if (age < 90u) cstr_fmt(out, cap, "just now");
+    else if (age < 3600u) cstr_fmt(out, cap, "%u" "m ago", age / 60u);
+    else if (age < 86400u) cstr_fmt(out, cap, "%u" "h ago", age / 3600u);
+    else if (age < 86400u * 30u) cstr_fmt(out, cap, "%u" "d ago", age / 86400u);
+    else if (age < 86400u * 365u) cstr_fmt(out, cap, "%u" "mo ago", age / (86400u * 30u));
+    else cstr_fmt(out, cap, "%u" "y ago", age / (86400u * 365u));
 }
 
 static void tm_relabel_tiles(App *app, const AppState *st, const TreemapServices *svc,
@@ -833,6 +1042,8 @@ static void tm_relabel_tiles(App *app, const AppState *st, const TreemapServices
         tm_node_name(snap, node, name, sizeof(name));
         const FileIndexNode *n = &snap->nodes[node];
         i32 is_dir = (n->flags & TM_NODE_DIR) != 0;
+        const TmLensNode *ln = NULL;
+        if (snap && g_lens_gen == snap->generation && node < TM_INDEX_MAX_NODES) ln = &g_lens_nodes[node];
         f32 w = t->w > 2.0f ? t->w - 1.0f : t->w;
         f32 h = t->h > 2.0f ? t->h - 1.0f : t->h;
         if (is_dir) {
@@ -844,6 +1055,13 @@ static void tm_relabel_tiles(App *app, const AppState *st, const TreemapServices
                     sb_cstr(&fb, "  \xc2\xb7  ");
                     sb_u64(&fb, (u64)g_git_dirty_count[node]);
                     sb_cstr(&fb, " dirty");
+                } else if (lens == TREEMAP_LENS_REPETITION) {
+                    sb_cstr(&fb, "  \xc2\xb7  ");
+                    tm_repeat_counts(&fb, ln);
+                } else if (lens == TREEMAP_LENS_LINTER && ln && ln->lint_total > 0) {
+                    sb_cstr(&fb, "  \xc2\xb7  ");
+                    sb_u64(&fb, (u64)ln->lint_total);
+                    sb_cstr(&fb, " lint");
                 } else {
                     char mtxt[32];
                     tm_metric_text(n, t->weight, metric, mtxt, sizeof(mtxt));
@@ -874,6 +1092,18 @@ static void tm_relabel_tiles(App *app, const AppState *st, const TreemapServices
                     if (add + del > 0) cstr_fmt(g_subs[i], sizeof(g_subs[i]), "+%u / -%u", add, del);
                     else cstr_fmt(g_subs[i], sizeof(g_subs[i]), "%s",
                                   tm_git_status_label(g_git_status_node[node]));
+                } else if (lens == TREEMAP_LENS_REPETITION) {
+                    StrBuf sb = sb_from_buf(g_subs[i], sizeof(g_subs[i]));
+                    tm_repeat_counts(&sb, ln);
+                } else if (lens == TREEMAP_LENS_COUPLING) {
+                    u32 fin = ln ? (u32)ln->fan_in : 0u;
+                    u32 fout = ln ? (u32)ln->fan_out : 0u;
+                    if (fin == 0 && fout == 0) cstr_fmt(g_subs[i], sizeof(g_subs[i]), "isolated");
+                    else cstr_fmt(g_subs[i], sizeof(g_subs[i]), "%u in \xc2\xb7 %u out", fin, fout);
+                } else if (lens == TREEMAP_LENS_LINTER) {
+                    if (ln && ln->lint_total > 0) {
+                        cstr_fmt(g_subs[i], sizeof(g_subs[i]), "%u lint", (u32)ln->lint_total);
+                    }
                 } else {
                     char mtxt[32];
                     tm_metric_text(n, t->weight, metric, mtxt, sizeof(mtxt));
@@ -901,81 +1131,110 @@ static void tm_ensure_node_colors(const AppState *st, i32 lens, const FileIndexS
     char name[256];
     tm_node_name(snap, node, name, sizeof(name));
     i32 is_dir = (n->flags & TM_NODE_DIR) != 0;
-    i32 is_bin = tm_is_binary_name(name) || (n->flags & TM_NODE_EXECUTABLE) != 0;
+    const TmLensNode *ln = NULL;
+    if (g_lens_gen == snap->generation && node < TM_INDEX_MAX_NODES) ln = &g_lens_nodes[node];
+    i32 is_bin = ln ? (ln->binary != 0) : tm_is_binary_name(name);
     i32 light = ui_theme()->is_light ? 1 : 0;
     i32 rank = g_node_rank[node];
     i32 subdep = g_node_subdepth[node];
     if (is_dir) {
-        tm_dir_wrapper_colors(lens, depth, rank, subdep,
+        tm_dir_wrapper_colors(st, snap, node, lens, depth, rank, subdep,
                               &g_node_body[node], &g_node_hdr[node], &g_node_border[node]);
-        if (lens == TREEMAP_LENS_GIT_DIFF && st->git_repo && g_git_dir_status[node] != 0) {
-            DrawColor base_body = g_node_body[node];
-            DrawColor base_hdr = g_node_hdr[node];
-            DrawColor base_border = g_node_border[node];
-            DrawColor accent = tm_git_color(st, g_git_dir_status[node], g_git_add_node[node], g_git_del_node[node]);
-            g_node_body[node] = oklab_lerp(base_body, accent, light ? 0.22f : 0.14f);
-            g_node_hdr[node] = oklab_lerp(base_hdr, accent, light ? 0.42f : 0.34f);
-            g_node_border[node] = oklab_lerp(base_border, accent, light ? 0.58f : 0.55f);
-        }
         g_node_color_tag[node] = g_color_serial;
         return;
     }
     DrawColor col = tm_color_lch(light ? 0.84f : 0.48f, 0.07f, 250.0f, 255);
     f32 cboost = Clamp(0.60f, st->chroma_boost > 0.0f ? st->chroma_boost : 1.0f, 1.50f);
-    f32 mt = (g_mtime_max > g_mtime_min)
-        ? (f32)((n->mtime_sec > g_mtime_min ? n->mtime_sec - g_mtime_min : 0) * 1000UL /
-                Max(1ULL, g_mtime_max - g_mtime_min)) * 0.001f
-        : 1.0f;
     switch (lens) {
         case TREEMAP_LENS_DIRECTORY: {
             if (rank < 0) {
                 col = light ? tm_color_lch(0.88f, 0.022f, 252.0f, 255)
                             : tm_color_lch(0.45f, 0.032f, 252.0f, 255);
             } else {
-                f32 hue = tm_dir_hue_deg(rank, Min(subdep, 4));
-                f32 L = light ? (0.86f - (f32)Min(subdep, 4) * 0.018f)
-                              : (0.48f - (f32)Min(subdep, 4) * 0.018f);
-                f32 C = light ? (is_bin ? 0.038f : 0.082f) : (is_bin ? 0.055f : 0.112f);
-                col = tm_color_lch(L, Clamp(0.02f, C * cboost, light ? 0.15f : 0.21f), hue, 255);
+                i32 clamped_depth = Min(subdep, 4);
+                f32 hue = tm_dir_hue_deg(rank, clamped_depth);
+                f32 L = light ? Clamp(0.77f, 0.86f - (f32)clamped_depth * 0.018f, 0.89f)
+                              : Clamp(0.38f, 0.48f - (f32)clamped_depth * 0.018f, 0.54f);
+                f32 base_c = light ? (is_bin ? 0.038f : 0.082f)
+                                   : (is_bin ? 0.055f : 0.112f);
+                f32 C = light ? Clamp(0.025f, base_c * cboost, 0.15f)
+                              : Clamp(0.03f, base_c * cboost, 0.21f);
+                col = tm_color_lch(L, C, hue, 255);
             }
             break;
         }
         case TREEMAP_LENS_ACTIVITY: {
-            f32 ratio = 0.0f;
-            if (st->git_repo && g_git_max_commits > 0 && g_git_commits_node[node] > 0) {
-                f32 denom = oklab__log2f(1.0f + (f32)g_git_max_commits);
-                ratio = denom > 0.001f ? (oklab__log2f(1.0f + (f32)g_git_commits_node[node]) / denom) : 1.0f;
+            if (!st->git_repo || g_git_max_commits == 0 || g_git_commits_node[node] == 0) {
+                col = tm_heat_color(0, light);
+            } else {
+                f32 ratio = oklab__log2f(1.0f + (f32)g_git_commits_node[node]) /
+                            oklab__log2f(1.0f + (f32)g_git_max_commits);
+                i32 bucket = Clamp(1, (i32)(Clamp(0.0f, ratio, 1.0f) * 64.0f + 0.5f), 64);
+                col = tm_heat_color(bucket, light);
+                if (cboost != 1.0f) col = oklab_adjust(col, 0.0f, cboost);
             }
-            col = tm_heat_color(st->git_repo ? ratio : 0.0f, light);
-            if (cboost != 1.0f) col = oklab_adjust(col, 0.0f, cboost);
-            (void)mt;
             break;
         }
         case TREEMAP_LENS_RECENCY: {
-            f32 fresh = 0.0f;
-            if (st->git_repo && g_git_last_node[node] > 0 && g_git_sum_app.now > 0) {
+            if (!st->git_repo) {
+                col = tm_recency_color(0, light);
+            } else if (g_git_last_node[node] == 0) {
+                if (g_git_status_node[node] == TM_GIT_UNTRACKED ||
+                    g_git_status_node[node] == TM_GIT_ADDED) {
+                    col = tm_recency_color(64, light);
+                } else {
+                    col = tm_recency_color(0, light);
+                }
+            } else {
                 u32 age_sec = g_git_sum_app.now > g_git_last_node[node]
                     ? g_git_sum_app.now - g_git_last_node[node] : 0;
                 f32 age_hours = (f32)age_sec / 3600.0f;
-                f32 denom = oklab__log2f(1.0f + 24.0f * 365.0f);
-                fresh = 1.0f - (denom > 0.001f ? (oklab__log2f(1.0f + age_hours) / denom) : 0.0f);
-                fresh = Clamp(0.0f, fresh, 1.0f);
-            } else if (st->git_repo && g_git_status_node[node] == TM_GIT_UNTRACKED) {
-                fresh = 1.0f;
+                f32 freshness = 1.0f -
+                    (oklab__log2f(1.0f + age_hours) / oklab__log2f(1.0f + 24.0f * 365.0f));
+                i32 bucket = Clamp(0, (i32)(Clamp(0.0f, freshness, 1.0f) * 64.0f + 0.5f), 64);
+                col = tm_recency_color(bucket, light);
+                if (cboost != 1.0f) col = oklab_adjust(col, 0.0f, cboost);
             }
-            col = tm_recency_color(st->git_repo ? fresh : 0.0f, light);
-            if (cboost != 1.0f) col = oklab_adjust(col, 0.0f, cboost);
-            (void)mt;
             break;
         }
         case TREEMAP_LENS_GIT_DIFF:
             col = tm_git_color(st, g_git_status_node[node], g_git_add_node[node], g_git_del_node[node]);
             break;
-        case TREEMAP_LENS_COUPLING:
-        case TREEMAP_LENS_LINTER:
         case TREEMAP_LENS_REPETITION:
-            col = tm_color_lch(light ? 0.87f : 0.40f, 0.025f, 250.0f, 255);
+            col = tm_repeat_color(ln, light);
             break;
+        case TREEMAP_LENS_COUPLING: {
+            u32 max_score = g_lens_sum.max_fan_in * 2u + g_lens_sum.max_fan_out;
+            u32 score = ln ? ((u32)ln->fan_in * 2u + (u32)ln->fan_out) : 0u;
+            if (max_score == 0u || score == 0u) {
+                col = tm_coupling_color(0, light);
+            } else {
+                f32 ratio = oklab__log2f(1.0f + (f32)score) /
+                            oklab__log2f(1.0f + (f32)max_score);
+                i32 bucket = Clamp(1, (i32)(Clamp(0.0f, ratio, 1.0f) * 64.0f + 0.5f), 64);
+                col = tm_coupling_color(bucket, light);
+                if (cboost != 1.0f) col = oklab_adjust(col, 0.0f, cboost);
+            }
+            break;
+        }
+        case TREEMAP_LENS_LINTER: {
+            if (!ln || ln->lint_checked == 0) {
+                col = tm_lint_flat_color(0, light);
+            } else if (ln->lint_checked == 3) {
+                col = tm_lint_flat_color(3, light);
+            } else if (ln->lint_total == 0) {
+                col = tm_lint_flat_color(ln->lint_checked, light);
+            } else {
+                u32 max_v = g_lens_sum.lint_max_file > 0 ? g_lens_sum.lint_max_file : 1u;
+                u32 scale_max = Max(max_v, 24u);
+                f32 ratio = oklab__log2f(1.0f + (f32)ln->lint_total) /
+                            oklab__log2f(1.0f + (f32)scale_max);
+                i32 bucket = Clamp(0, (i32)(Clamp(0.0f, ratio, 1.0f) * 64.0f + 0.5f), 64);
+                col = tm_lint_ramp_color(bucket, light);
+                if (cboost != 1.0f) col = oklab_adjust(col, 0.0f, cboost);
+            }
+            break;
+        }
         default:
             col = tm_filetype_key_color(name, is_bin, light, cboost);
             break;
@@ -1381,7 +1640,6 @@ static void tm_rebuild_layout(App *app, AppState *st, const TreemapServices *svc
 
     u32 tile_count = 0;
     g_layout_root_total = 0.0;
-    i32 line_ready = (metric == TM_METRIC_LINES) && snap && g_line_gen == snap->generation;
     if (snap && count > 0 && canvas.w > 0 && canvas.h > 0) {
         for (u32 i = 0; i < count; ++i) {
             const FileIndexNode *src = &snap->nodes[i];
@@ -1396,24 +1654,26 @@ static void tm_rebuild_layout(App *app, AppState *st, const TreemapServices *svc
             } else {
                 char name[256];
                 tm_node_name(snap, i, name, sizeof(name));
-                i32 is_named_bin = tm_is_binary_name(name);
+                i32 lens_ready = g_lens_gen == snap->generation && i < TM_INDEX_MAX_NODES;
+                i32 is_binary = lens_ready ? (g_lens_nodes[i].binary != 0) : tm_is_binary_name(name);
                 i32 is_exec = (src->flags & TM_NODE_EXECUTABLE) != 0;
                 i32 excluded = 0;
                 if (metric == TM_METRIC_BYTES) {
-                    excluded = st->hide_binaries && (is_named_bin || is_exec);
-                } else if (metric == TM_METRIC_FILES) {
-                    excluded = is_named_bin || is_exec;
-                } else if (metric == TM_METRIC_LINES) {
-                    /* Text executables/scripts keep their line counts; binary
-                     * executables yield zero lines once counts are published. */
-                    excluded = is_named_bin;
+                    excluded = st->hide_binaries && (is_binary || is_exec);
+                } else {
+                    /* Original Code lines gating: binaries never enter non-bytes metrics. */
+                    excluded = is_binary;
                 }
                 if (excluded) {
                     dst->self_weight = 0.0;
                 } else if (metric == TM_METRIC_FILES) {
                     dst->self_weight = 1.0;
                 } else if (metric == TM_METRIC_LINES) {
-                    if (line_ready && i < TM_INDEX_MAX_NODES && g_line_counts[i] != TM_LINE_UNKNOWN) {
+                    if (lens_ready) {
+                        u32 lc = g_lens_nodes[i].lines;
+                        dst->self_weight = lc > 0 ? (f64)lc : 0.0;
+                    } else if (i < TM_INDEX_MAX_NODES && g_line_gen == snap->generation &&
+                               g_line_counts[i] != TM_LINE_UNKNOWN) {
                         u32 lc = g_line_counts[i];
                         dst->self_weight = lc > 0 ? (f64)lc : 0.0;
                     } else {

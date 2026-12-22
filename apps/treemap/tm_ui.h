@@ -559,17 +559,32 @@ static void tm_ui_sync(App *app, AppState *st, const TreemapServices *svc, u64 n
         st->scan_ms = snap->scan_ms;
     }
     if (svc->lines) {
-        if (tm_ui_metric(st) == TM_METRIC_LINES && svc->lines->request) svc->lines->request();
-        if (svc->lines->revision && svc->lines->revision() != g_line_rev) {
+        if (svc->lines->request) svc->lines->request();
+        u64 lrev = svc->lines->revision ? svc->lines->revision() : 0;
+        if (lrev != g_line_rev) {
             u64 lgen = 0;
             u32 lcount = 0;
             i32 lrun = 0;
-            u64 lrev = svc->lines->revision();
-            if (svc->lines->copy(g_line_counts, TM_INDEX_MAX_NODES, &lgen, &lcount, &lrun)) {
+            u64 lgen2 = 0;
+            i32 lrun2 = 0;
+            TmLensSummary lsum;
+            MemoryZeroStruct(&lsum);
+            i32 got_lines = svc->lines->copy ? svc->lines->copy(g_line_counts, TM_INDEX_MAX_NODES, &lgen, &lcount, &lrun) : 0;
+            i32 got_lens = svc->lines->copy_lens ? svc->lines->copy_lens(g_lens_nodes, TM_INDEX_MAX_NODES, &lsum, &lgen2, &lrun2) : 0;
+            if (got_lines && got_lens) {
                 g_line_rev = lrev;
+                g_lens_sum = lsum;
                 if (g_line_gen != lgen) {
                     g_line_gen = lgen;
                     g_layout_valid = 0;
+                }
+                if (g_lens_gen != lgen2) {
+                    g_lens_gen = lgen2;
+                    g_layout_valid = 0;
+                    g_git_data_rev = 0;
+                    g_color_serial++;
+                    if (g_color_serial == 0) g_color_serial = 1;
+                    g_label_valid = 0;
                 }
             }
         }
@@ -1271,7 +1286,6 @@ static void tm_ui_find_row(App *app, AppState *st, const TreemapServices *svc,
 
 static void tm_ui_readout(App *app, AppState *st, const TreemapServices *svc,
                           const FileIndexSnapshot *snap, i32 lens, i32 metric) {
-    (void)lens;
     const UITheme *th = ui_theme();
     UIWidget *bar = ui_row(app, "tm_readout");
     bar->width = ui_fill();
@@ -1289,59 +1303,62 @@ static void tm_ui_readout(App *app, AppState *st, const TreemapServices *svc,
     }
     if (hn) {
         const char *path = st->hover_path[0] ? st->hover_path : "/";
+        i32 lens_ready = snap && g_lens_gen == snap->generation;
+        const TmLensNode *ln = (lens_ready && hnode < TM_INDEX_MAX_NODES) ? &g_lens_nodes[hnode] : NULL;
+        if (lens == TREEMAP_LENS_REPETITION) {
+            StrBuf rb = sb_from_buf(info, sizeof(info));
+            sb_cstr(&rb, "Repetition: ");
+            tm_repeat_counts(&rb, ln);
+            if (ln && ln->repeat_kind) {
+                sb_fmt(&rb, " tokens (%d%%)", (i32)(100.0f * tm_repeat_fraction(ln) + 0.5f));
+                if (ln->repeat_tokens && ln->repeat_peer < (u32)snap->node_count && svc && svc->files) {
+                    char peer_path[256];
+                    peer_path[0] = '\0';
+                    tm_node_path(svc, snap, ln->repeat_peer, peer_path, sizeof(peer_path));
+                    const char *kind = ln->repeat_kind == 2 ? "exact" :
+                                       ln->repeat_kind == 3 ? "renamed" : "partial";
+                    sb_fmt(&rb, "  %s L%u -> %s:%u", kind, (u32)ln->repeat_line,
+                           peer_path[0] ? peer_path : "?", (u32)ln->repeat_peer_line);
+                }
+            }
+            sb_fmt(&rb, "  %s", path);
+        } else {
         char sz[32];
         treemap_fmt_size(hn->bytes, sz, sizeof(sz));
-        i32 line_ready = snap && g_line_gen == snap->generation;
-        u32 line_count = 0;
-        i32 line_known = 0;
-        if (hn->flags & TM_NODE_DIR) {
-            if (line_ready && hnode < TM_INDEX_MAX_NODES) {
-                line_count = (u32)(g_agg[hnode] + 0.5);
-                line_known = 1;
-            }
-        } else if (line_ready && hnode < TM_INDEX_MAX_NODES &&
-                   g_line_counts[hnode] != TM_LINE_UNKNOWN) {
-            line_count = g_line_counts[hnode];
-            line_known = 1;
-        }
+        u32 line_count = ln ? ln->lines : 0u;
         f64 total = g_layout_root_total > 0.0 ? g_layout_root_total : 1.0;
         f64 hw = (f64)hn->bytes;
         if (metric == TM_METRIC_FILES) {
             hw = (f64)((hn->flags & TM_NODE_DIR) ? hn->file_count : 1u);
         } else if (metric == TM_METRIC_LINES) {
-            if (hn->flags & TM_NODE_DIR) hw = line_known ? (f64)line_count : (f64)hn->file_count;
-            else hw = line_known ? (f64)line_count : 1.0;
+            if (ln) hw = (f64)line_count;
+            else if (hn->flags & TM_NODE_DIR) hw = (f64)hn->file_count;
+            else hw = 1.0;
         }
         i32 pct10 = (i32)(hw * 1000.0 / total + 0.5);
         StrBuf sb = sb_from_buf(info, sizeof(info));
-        if (hn->flags & TM_NODE_DIR) {
-            sb_fmt(&sb, "%s   \xc2\xb7   %s (%d.%d%%)   \xc2\xb7   %u files   \xc2\xb7   %u folders",
-                   path, sz, pct10 / 10, pct10 % 10, hn->file_count, hn->dir_count);
-            if (line_known) {
-                sb_fmt(&sb, "   \xc2\xb7   %u %s", line_count, line_count == 1 ? "line" : "lines");
-            } else if (metric == TM_METRIC_LINES) {
-                sb_fmt(&sb, "   \xc2\xb7   counting lines...");
-            }
-            if (st->git_repo && g_git_dirty_count[hnode] > 0) {
-                sb_fmt(&sb, "   \xc2\xb7   %u dirty", g_git_dirty_count[hnode]);
-            }
-        } else {
-            sb_fmt(&sb, "%s   \xc2\xb7   %s   \xc2\xb7   %d.%d%%", path, sz, pct10 / 10, pct10 % 10);
-            if (line_known) {
-                sb_fmt(&sb, "   \xc2\xb7   %u %s", line_count, line_count == 1 ? "line" : "lines");
-            } else if (metric == TM_METRIC_LINES) {
-                sb_fmt(&sb, "   \xc2\xb7   counting lines...");
-            }
-            if (st->git_repo && g_git_commits_node[hnode] > 0) {
+        sb_fmt(&sb, "%s   \xc2\xb7   %u lines   \xc2\xb7   %s (%d.%d%%)",
+               path, line_count, sz, pct10 / 10, pct10 % 10);
+        if (!ln && metric == TM_METRIC_LINES) sb_cstr(&sb, "   \xc2\xb7   counting lines...");
+        if (ln && (ln->fan_in > 0 || ln->fan_out > 0 || lens == TREEMAP_LENS_COUPLING)) {
+            sb_fmt(&sb, "   \xc2\xb7   %u in / %u out", (u32)ln->fan_in, (u32)ln->fan_out);
+        }
+        if ((lens == TREEMAP_LENS_LINTER || (ln && ln->lint_total > 0)) && ln) {
+            char lint_sum[160];
+            tm_lint_summary_text(ln, lint_sum, sizeof(lint_sum));
+            sb_fmt(&sb, "   \xc2\xb7   Linter: %s", lint_sum);
+        }
+        if (st->git_repo) {
+            if (g_git_commits_node[hnode] > 0) {
                 sb_fmt(&sb, "   \xc2\xb7   %u %s", g_git_commits_node[hnode],
                        g_git_commits_node[hnode] == 1 ? "commit" : "commits");
             }
-            if (st->git_repo && g_git_last_node[hnode] > 0) {
+            if (g_git_last_node[hnode] > 0) {
                 char age[32];
                 tm_relative_age(g_git_sum_app.now, g_git_last_node[hnode], age, sizeof(age));
                 sb_fmt(&sb, "   \xc2\xb7   %s", age);
             }
-            if (st->git_repo && g_git_status_node[hnode] != TM_GIT_NONE) {
+            if (g_git_status_node[hnode] != TM_GIT_NONE) {
                 u32 add = g_git_add_node[hnode];
                 u32 del = g_git_del_node[hnode];
                 if (add + del > 0) sb_fmt(&sb, "   \xc2\xb7   %s +%u / -%u",
@@ -1349,21 +1366,28 @@ static void tm_ui_readout(App *app, AppState *st, const TreemapServices *svc,
                 else sb_fmt(&sb, "   \xc2\xb7   %s", tm_git_status_label(g_git_status_node[hnode]));
             }
         }
-    } else if (snap && snap->node_count > 0) {
-        char sz[32];
-        treemap_fmt_size(snap->total_bytes, sz, sizeof(sz));
-        u32 files = snap->nodes[0].file_count;
-        StrBuf sb = sb_from_buf(info, sizeof(info));
-        sb_fmt(&sb, "%u %s   \xc2\xb7   %s", files, files == 1 ? "file" : "files", sz);
-        if (metric == TM_METRIC_LINES) {
-            if (snap && g_line_gen == snap->generation) {
-                u32 lines = (u32)(g_layout_root_total + 0.5);
-                sb_fmt(&sb, "   \xc2\xb7   %u %s", lines, lines == 1 ? "line" : "lines");
-            } else {
-                sb_fmt(&sb, "   \xc2\xb7   counting lines...");
-            }
         }
-        if (st->hidden_count > 0) sb_fmt(&sb, "   \xc2\xb7   %d hidden", st->hidden_count);
+    } else if (snap && snap->node_count > 0) {
+        StrBuf sb = sb_from_buf(info, sizeof(info));
+        if ((lens == TREEMAP_LENS_ACTIVITY || lens == TREEMAP_LENS_RECENCY ||
+             lens == TREEMAP_LENS_GIT_DIFF) && !st->git_repo) {
+            i32 busy = svc && svc->preview && svc->preview->repo_busy && svc->preview->repo_busy();
+            sb_cstr(&sb, busy ? "Scanning Git history..." : "Not a Git repository");
+        } else {
+            char sz[32];
+            treemap_fmt_size(snap->total_bytes, sz, sizeof(sz));
+            u32 files = snap->nodes[0].file_count;
+            sb_fmt(&sb, "%u %s   \xc2\xb7   %s", files, files == 1 ? "file" : "files", sz);
+            if (metric == TM_METRIC_LINES) {
+                if (snap && g_line_gen == snap->generation) {
+                    u32 lines = (u32)(g_layout_root_total + 0.5);
+                    sb_fmt(&sb, "   \xc2\xb7   %u %s", lines, lines == 1 ? "line" : "lines");
+                } else {
+                    sb_fmt(&sb, "   \xc2\xb7   counting lines...");
+                }
+            }
+            if (st->hidden_count > 0) sb_fmt(&sb, "   \xc2\xb7   %d hidden", st->hidden_count);
+        }
     }
     UIWidget *lbl = ui_label(app, "tm_readout_info", " %s", info[0] ? info : " ");
     lbl->width = ui_fill();

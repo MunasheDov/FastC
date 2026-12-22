@@ -300,7 +300,9 @@ static void scan_job_run(ScanJob *job) {
             i32 is_symlink = st.is_symlink != 0;
             i32 is_dir = st.is_dir != 0 && !is_symlink;
             i32 is_file = st.is_file != 0 && !is_symlink;
-            if (!is_symlink && !is_dir && !is_file) continue;
+            if (is_symlink || (!is_dir && !is_file)) continue;
+            if (is_dir && name[0] == '.') continue;
+            if (node == 0 && cstr_eq(name, ".fastc-repetition.tsv")) continue;
             MemoryCopy(children[child_count].name, name, name_len + 1);
             children[child_count].bytes = is_file ? st.size : 0;
             children[child_count].mtime_sec = st.mtime_sec > 0 ? (u64)st.mtime_sec : 0;
@@ -311,6 +313,21 @@ static void scan_job_run(ScanJob *job) {
         }
         os_dir_close(dir);
         if (job_cancelled(job)) break;
+
+        for (u32 ci = 1; ci < child_count; ++ci) {
+            ScanChild key = children[ci];
+            u32 j = ci;
+            i32 key_dir = (key.flags & TM_NODE_DIR) != 0;
+            while (j > 0) {
+                i32 prev_dir = (children[j - 1].flags & TM_NODE_DIR) != 0;
+                i32 after = (key_dir != prev_dir) ? (key_dir > prev_dir)
+                                                  : (cstr_cmp(key.name, children[j - 1].name) < 0);
+                if (!after) break;
+                children[j] = children[j - 1];
+                j--;
+            }
+            children[j] = key;
+        }
 
         for (u32 ci = 0; ci < child_count; ++ci) {
             if (job_cancelled(job)) break;

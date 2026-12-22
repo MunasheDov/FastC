@@ -12,7 +12,36 @@ enum {
     TM_LINE_TOTAL_BYTES = 128 * 1024 * 1024,
     TM_LINE_MAX_FILES = 65536,
     TM_LINE_UNKNOWN = 0xffffffffu,
+    TM_LENS_SCAN_CAP = 1024 * 1024,
+    TM_LENS_LINT_RULES = 6,
+    TM_LENS_IMPORTS_MAX = 24,
+    TM_LENS_REPEAT_PEER_NONE = 0xffffffffu,
 };
+
+/* Per-node lens data matching ManagerC's project scanner (files) and its
+ * directory aggregation: text/binary classification, line counts, lint
+ * status/counts, import coupling, and repetition report data. */
+typedef struct {
+    u32 lines;
+    u32 repeat_total;
+    u32 repeat_tokens;
+    u32 repeat_peer;
+    u32 repeat_line;
+    u32 repeat_peer_line;
+    u16 fan_in;
+    u16 fan_out;
+    u16 lint_total;
+    u8 binary;
+    u8 lint_checked;
+    u8 repeat_kind;
+    u8 reserved;
+} TmLensNode;
+
+typedef struct {
+    u32 max_fan_in;
+    u32 max_fan_out;
+    u32 lint_max_file;
+} TmLensSummary;
 
 typedef struct {
     u32 api_version;
@@ -25,6 +54,9 @@ typedef struct {
     /* Copies published node counts (up to cap). Returns 1 when a result is
      * available; out_generation identifies the index snapshot it matches. */
     i32 (*copy)(u32 *out, u32 cap, u64 *out_generation, u32 *out_count, i32 *out_running);
+    /* Copies per-node lens data and summary maxima for the published scan. */
+    i32 (*copy_lens)(TmLensNode *out, u32 cap, TmLensSummary *out_summary,
+                     u64 *out_generation, i32 *out_running);
     i32 (*running)(void);
 } LineCountAPI;
 
