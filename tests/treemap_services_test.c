@@ -2,6 +2,7 @@
 #include "os.h"
 #include "fs_index.h"
 #include "line_count.h"
+#include "treemap_format.h"
 #include "file_ops.h"
 #include "preview.h"
 #include "image_decode.h"
@@ -113,6 +114,23 @@ static i32 wait_preview_ready(const PreviewAPI *pv, const char *path, u32 *out_k
 }
 
 int main(void) {
+    /* Size formatting: exact hundredths and high units for huge pseudo-files. */
+    {
+        char fsz[32];
+        treemap_fmt_size(0, fsz, sizeof(fsz));
+        CHECK(cstr_eq(fsz, "0 B"));
+        treemap_fmt_size(1024ULL, fsz, sizeof(fsz));
+        CHECK(cstr_eq(fsz, "1.0 KB"));
+        treemap_fmt_size(1024ULL * 1024ULL, fsz, sizeof(fsz));
+        CHECK(cstr_eq(fsz, "1.00 MB"));
+        treemap_fmt_size(1610612736ULL, fsz, sizeof(fsz));
+        CHECK(cstr_eq(fsz, "1.50 GB"));
+        treemap_fmt_size(140737471590400ULL, fsz, sizeof(fsz));
+        CHECK(cstr_eq(fsz, "128.00 TB"));
+        treemap_fmt_size(0xffffffffffffffffULL, fsz, sizeof(fsz));
+        CHECK(cstr_eq(fsz, "16.00 EB"));
+    }
+
     char root[OS_PATH_MAX];
     if (!os_temp_dir_create("tm-svc-test", root, sizeof(root))) {
         os_stderr_fmt("FAIL cannot create temp dir\n");

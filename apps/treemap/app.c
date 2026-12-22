@@ -753,6 +753,12 @@ static DrawColor tm_git_base_color(u32 status, i32 light) {
     return tm_color_lch(none_l, 0.014f, 250.0f, 255);
 }
 
+static u64 tm_weight_u64(f64 weight, u64 fallback) {
+    if (!(weight > 0.0)) return fallback;
+    if (weight >= 18446744073709549568.0) return 0xffffffffffffffffULL;
+    return (u64)(weight + 0.5);
+}
+
 static void tm_metric_text(const FileIndexNode *n, f64 weight, i32 metric, char *out, u32 cap) {
     if (metric == TM_METRIC_FILES) {
         u32 cnt = (n->flags & TM_NODE_DIR) ? (u32)(weight + 0.5) : 1u;
@@ -761,7 +767,7 @@ static void tm_metric_text(const FileIndexNode *n, f64 weight, i32 metric, char 
         u32 cnt = weight > 0.0 ? (u32)(weight + 0.5) : 0u;
         cstr_fmt(out, cap, "%u %s", cnt, cnt == 1 ? "line" : "lines");
     } else {
-        u64 bytes = weight > 0.0 ? (u64)(weight + 0.5) : n->bytes;
+        u64 bytes = tm_weight_u64(weight, n->bytes);
         treemap_fmt_size(bytes, out, cap);
     }
 }
