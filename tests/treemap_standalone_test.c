@@ -428,6 +428,9 @@ int main(void) {
     CHECK(os_file_write_all(path, "alpha\n", 6));
     cstr_fmt(path, sizeof(path), "%s/matchB.txt", root);
     CHECK(os_file_write_all(path, "beta\n", 5));
+    /* An empty folder is indexed but not drawn. It must not block dirA. */
+    cstr_fmt(path, sizeof(path), "%s/delta", root);
+    CHECK(os_dir_ensure(path));
     const char *c_rescan[] = { FASTC_TREEMAP_BIN, "ctl", "rescan", NULL };
     CHECK(run_cmd(c_rescan, env_ctl, out, sizeof(out)) == 0);
     os_sleep_ms(600);
@@ -440,9 +443,12 @@ int main(void) {
     CHECK(run_cmd(c_find, env_ctl, out, sizeof(out)) == 0);
     CHECK(wait_ctl_has(env_ctl, c_status, "\"find_open\":true", 1500));
     CHECK(run_cmd(c_fuzzy, env_ctl, out, sizeof(out)) == 0);
-    CHECK(wait_ctl_has(env_ctl, c_status, "\"find_count\":2", 1500));
+    CHECK(wait_ctl_has(env_ctl, c_status, "\"find_count\":3", 1500));
     CHECK(run_cmd(c_enter, env_ctl, out, sizeof(out)) == 0);
     CHECK(wait_ctl_has(env_ctl, c_status, "\"zoom\":\"dirA\"", 1500));
+    CHECK(run_cmd(c_status, env_ctl, out, sizeof(out)) == 0);
+    CHECK(cstr_find(out, "\"palette_open\":false") != NULL);
+    CHECK(os_dir_remove_tree(path));
     CHECK(run_cmd(c_back, env_ctl, out, sizeof(out)) == 0);
     CHECK(wait_ctl_has(env_ctl, c_status, "\"zoom\":\"\"", 1500));
     CHECK(run_cmd(c_slash, env_ctl, out, sizeof(out)) == 0);

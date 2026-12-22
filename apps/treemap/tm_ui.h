@@ -1304,10 +1304,29 @@ static void tm_ui_find_row(App *app, AppState *st, const TreemapServices *svc,
         st->find_focus_req = 0;
     }
     tm_ui_find_refresh(st, svc, snap);
+    /* Ctrl-F highlights the map. Off-screen fuzzy matches must not make
+     * a single highlighted folder ambiguous. Keep indexed search as fallback. */
+    u32 folder = 0;
+    i32 folders = 0;
+    i32 exact = 0;
+    if (snap && st->find_query[0] && g_layout_gen == snap->generation && g_tm_find_dirs > 1) {
+        for (u32 i = 0; i < g_tile_count && i < TM_TILE_CAP; ++i) {
+            u32 n = (u32)g_tiles[i].node_index;
+            if (n >= snap->node_count || !g_tm_find_hit[n]) continue;
+            const FileIndexNode *node = &snap->nodes[n];
+            if (!(node->flags & TM_NODE_DIR)) continue;
+            i32 match = cstr_eq_nocase(snap->names + node->name_off, st->find_query);
+            if (match < exact) continue;
+            if (match > exact) folders = 0;
+            exact = match;
+            folder = n;
+            folders++;
+        }
+    }
     char count_buf[48];
     if (!st->find_query[0]) cstr_fmt(count_buf, sizeof(count_buf), "Type to find");
     else if (g_tm_find_count == 0) cstr_fmt(count_buf, sizeof(count_buf), "No matches");
-    else if (g_tm_find_dirs == 1) cstr_fmt(count_buf, sizeof(count_buf), "%d found · Enter folder", g_tm_find_count);
+    else if (folders == 1 || g_tm_find_dirs == 1) cstr_fmt(count_buf, sizeof(count_buf), "%d found · Enter folder", g_tm_find_count);
     else cstr_fmt(count_buf, sizeof(count_buf), "%d match%s", g_tm_find_count, g_tm_find_count == 1 ? "" : "es");
     UIWidget *cnt = ui_label(app, "tm_find_count", "%s", count_buf);
     cnt->height = ui_px(30.0f);
@@ -1324,8 +1343,10 @@ static void tm_ui_find_row(App *app, AppState *st, const TreemapServices *svc,
     ui_end(app);
     if (!blocked && (ui_is_focused(app, tb) || ui_has_text_focus(app)) &&
         key_went_down(&app->input, KEY_ENTER) && st->find_query[0]) {
-        if ((g_tm_find_dirs == 1 || g_tm_find_count == 1) && g_tm_find_single[0]) {
-            tm_text_click_open(st, svc, g_tm_find_single);
+        if (folders == 1 || g_tm_find_dirs == 1 || g_tm_find_count == 1) {
+            char path[TM_APP_PATH_MAX] = {0};
+            if (folders == 1) tm_node_path(svc, snap, folder, path, sizeof(path));
+            tm_text_click_open(st, svc, folders == 1 ? path : g_tm_find_single);
             st->find_open = 0;
             ui_focus(app, NULL);
         } else if (g_tm_find_count > 1) {
