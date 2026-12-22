@@ -340,3 +340,12 @@ HELP_PALETTE,Command Palette (all actions),コマンドパレット (全操作�
 HELP_HELP,Toggle this guide,このガイドを表示 / 閉じる
 HELP_FOOT_HINT,"Press F1, ?, or Esc to close",F1・?・Esc キーで閉じます
 HELP_GOT_IT,Got it,閉じる
+CTX_SHOW_IN_FOLDER,Show in Folder,フォルダで表示
+CTX_DETAILS,Details,詳細
+DETAILS_LOCATION,Location,場所
+DETAILS_FORMAT,Format,形式
+DETAILS_SIZE,Size,サイズ
+DETAILS_SAMPLE_RATE,Sample Rate,サンプルレート
+DETAILS_CROP,Crop,トリム
+DETAILS_CROP_RANGE,In %s  ·  Out %s,開始 %s  ·  終了 %s
+DETAILS_EXTERNAL,Added from outside the music folder,音楽フォルダ外から追加された曲

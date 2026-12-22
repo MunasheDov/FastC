@@ -104,6 +104,7 @@ void media_publish_view_locked(void) {
         r->file_size = t->file_size;
         r->content_hash = t->content_hash;
         r->format = t->format;
+        r->sample_rate = t->sample_rate;
         media_effective_track_duration_locked(tid, &r->crop_start_sec, &r->crop_end_sec, &r->has_crop, NULL);
         r->in_playlist = t->in_playlist;
         r->is_playing = (g_media.play_source == MEDIA_SOURCE_LIBRARY &&
@@ -141,6 +142,7 @@ void media_publish_view_locked(void) {
             r->modified_sec = t->modified_sec;
             r->file_size = t->file_size;
             r->format = t->format;
+            r->sample_rate = t->sample_rate;
             r->missing = t->missing;
             r->year = t->year;
             r->is_external = t->is_external;
@@ -703,6 +705,20 @@ void media_open_native_picker(u32 mode, const char *start_dir, b32 apply_to_acti
     os_worker_submit(g_media.picker_worker, &req);
 }
 
+void media_reveal_path(const char *path) {
+    if (!g_media.initialized || !g_media.view || !path || !path[0]) return;
+    if (g_media.headless) return;
+    char rel[MEDIA_PATH_MAX];
+    char root[MEDIA_PATH_MAX];
+    s8_copy_z(s8_from_cstr(path), rel, sizeof(rel));
+    os_mutex_lock(g_media.mu);
+    s8_copy_z(s8_from_cstr(g_media.view->music_dir), root, sizeof(root));
+    os_mutex_unlock(g_media.mu);
+    char full[OS_PATH_MAX];
+    if (!media_format_full_path(root, rel, full, sizeof(full))) return;
+    (void)os_reveal_file(full);
+}
+
 void media_remove_external_lib_row(u32 filtered_idx) {
     if (!g_media.initialized || !g_media.view) return;
     os_mutex_lock(g_media.mu);
@@ -842,6 +858,7 @@ static MediaAPI g_media_api = {
     .soundfont_set_track = media_soundfont_set_track,
     .remove_external_lib_row = media_remove_external_lib_row,
     .open_native_picker = media_open_native_picker,
+    .reveal_path = media_reveal_path,
     .lookup_extra_tag = media_lookup_extra_tag,
     .row_has_tags = media_row_has_tags,
     .row_effective_dur = media_row_effective_dur,

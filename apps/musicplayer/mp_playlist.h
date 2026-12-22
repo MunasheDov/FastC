@@ -218,7 +218,7 @@ static void mp_draw_playlist(App *app, AppState *st, MpFrame *f) {
             rm->color = marked_rm ? f->th->err : f->th->text_dim;
             if (f->modal_open) rm->flags |= UI_DISABLED;
             UISignal rsig = ui_signal(app, rm);
-            if (!f->modal_open && rsig.pressed) {
+            if (!f->modal_open && !f->popup_block && rsig.pressed) {
                 st->active_list = 1;
                 st->drag_mode = DRAG_PAINT_REMOVE;
                 st->paint_rm_base = (i32)f->v->pl_offset + pl_win_base;
@@ -288,8 +288,15 @@ static void mp_draw_playlist(App *app, AppState *st, MpFrame *f) {
             if (f->modal_open) ll->flags |= UI_DISABLED;
             UISignal lsig = ui_signal(app, ll);
 
-            b32 row_mid = !f->modal_open && (nsig.middle_clicked || lsig.middle_clicked || (row_hov && f->mdown));
-            b32 row_pressed = !f->modal_open && (nsig.pressed || lsig.pressed ||
+            if (!f->modal_open && (!f->popup_block || st->song_menu_open) &&
+                st->drag_mode == DRAG_NONE && !f->lheld &&
+                (nsig.right_clicked || lsig.right_clicked)) {
+                mp_open_song_menu(st, f->m, f->v, row, (i32)f->mx, (i32)f->my);
+            }
+
+            b32 row_mid = !f->modal_open && !f->popup_block &&
+                          (nsig.middle_clicked || lsig.middle_clicked || (row_hov && f->mdown));
+            b32 row_pressed = !f->modal_open && !f->popup_block && (nsig.pressed || lsig.pressed ||
                                               (row_hov && f->ldown && st->drag_mode == DRAG_NONE));
             if (row_mid) {
                 st->active_list = 1;

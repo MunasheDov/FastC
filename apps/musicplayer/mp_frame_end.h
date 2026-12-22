@@ -22,6 +22,13 @@ static void mp_finish_frame(App *app, AppState *st, MpFrame *f) {
         mp_draw_col_menu(app, st, f->m, f->v, f->open_col_menu);
     }
 
+    /* Right-click Song Context Menu (Library and Playlist rows) */
+    if (!f->modal_open && st->song_menu_open) {
+        b32 just_opened = st->song_menu_just_opened ? 1 : 0;
+        st->song_menu_just_opened = 0;
+        mp_draw_song_menu(app, st, f->m, just_opened);
+    }
+
     /* Floating Modals (Folder Picker / Command Palette / Updater / SoundFonts; click backdrop or Esc to dismiss) */
     if (st->modal == MODAL_FOLDER) {
         mp_draw_folder_modal(app, st, f->m, f->v);
@@ -37,6 +44,8 @@ static void mp_finish_frame(App *app, AppState *st, MpFrame *f) {
         mp_draw_help_modal(app, st);
     } else if (st->modal == MODAL_OPTIONS) {
         f->font_changed |= mp_draw_options_modal(app, st, f->m);
+    } else if (st->modal == MODAL_DETAILS) {
+        mp_draw_details_modal(app, st, f->m, f->v);
     }
 
     /* Non-blocking Tufte Toast (bottom-right) & Animated SoundFont Drop-to-Dropdown Pill. */
@@ -294,5 +303,5 @@ static void mp_finish_frame(App *app, AppState *st, MpFrame *f) {
                                 st->toast_timer <= 0.0f && st->sf_fly_t <= 0.0f &&
                                 !f->v->drag_hover_active &&
                                 f->hover_part == 0 && !f->show_wave && !st->col_menu_open &&
-                                st->drag_mode == DRAG_NONE);
+                                !st->song_menu_open && st->drag_mode == DRAG_NONE);
 }

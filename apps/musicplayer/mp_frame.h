@@ -424,7 +424,7 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
     st->last_pl_playing_idx = f->v->playlist_playing_idx;
 
     f->modal_open = (st->modal != MODAL_NONE);
-    f->popup_block = ui_pointer_in_popup(app) || st->col_menu_open;
+    f->popup_block = ui_pointer_in_popup(app) || st->col_menu_open || st->song_menu_open;
 
     /* Track which list (Library vs Playlist) is hovered/active for Home/End/PgUp/PgDn. */
     if (!f->modal_open && !f->popup_block && f->my >= (f32)f->main_y && f->my < (f32)(f->main_y + f->main_h)) {

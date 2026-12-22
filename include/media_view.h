@@ -150,6 +150,7 @@ typedef struct {
     u64  content_hash;            /* fast content hash for rename resilience */
     u8   format;                  /* MediaFormat */
     u8   in_playlist;             /* 1 if currently present in playlist */
+    u32  sample_rate;             /* decoded/stream sample rate in Hz, or 0 if unknown */
     u8   is_playing;              /* 1 if this exact row/track is the active playback item */
     u8   has_crop;                /* 1 if non-destructive crop is active on this track */
     u8   missing;                 /* 1 if file is currently not found at expected path */
@@ -383,6 +384,8 @@ typedef struct {
     void (*remove_external_lib_row)(u32 filtered_idx);
     /* Open native OS folder/SoundFont picker off-thread; signals built-in fallback if unavailable. */
     void (*open_native_picker)(u32 mode, const char *start_dir, b32 apply_to_active, b32 set_as_default);
+    /* Reveal an audio file in the OS file manager (path is absolute or relative to music_dir). */
+    void (*reveal_path)(const char *path);
     /* Persisted UI language code (e.g., "en", "ja"). */
     void (*set_lang)(const char *code);
 

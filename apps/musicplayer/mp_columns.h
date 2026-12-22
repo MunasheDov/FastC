@@ -56,26 +56,16 @@ internal b32 mp_format_track_tooltip(const AppState *st, const MediaAPI *m, cons
 
     if (row->extra_tags[0]) {
         const char *p = row->extra_tags;
-        i32 pair_i = 0;
-        while (*p && sb.len + 12u < sb.cap) {
-            const char *sep = cstr_find_char(p, '\x1f');
-            const char *end = sep ? sep : (p + cstr_len(p));
-            const char *eq = cstr_find_char(p, '=');
-            if (eq && eq > p && eq < end) {
-                char kbuf[MEDIA_CUSTOM_KEY_MAX];
-                char klbl[MEDIA_CUSTOM_KEY_MAX];
-                usize kl = Min((usize)(eq - p), sizeof(kbuf) - 1u);
-                MemoryCopy(kbuf, p, kl);
-                kbuf[kl] = '\0';
-                mp_format_tag_key_label(kbuf, klbl, sizeof(klbl));
-                sb_cstr(&sb, (pair_i % 3 == 0) ? "\n" : "  \xc2\xb7  ");
-                sb_cstr(&sb, klbl);
-                sb_cstr(&sb, ": ");
-                sb_s8(&sb, s8_from_parts((const u8 *)(eq + 1), (isize)(end - (eq + 1))));
-                pair_i++;
-            }
-            if (!sep) break;
-            p = sep + 1;
+        char kbuf[MEDIA_CUSTOM_KEY_MAX];
+        char vbuf[MEDIA_TAG_EXTRA_MAX];
+        for (i32 pair_i = 0; pair_i < 32 && p && sb.len + 12u < sb.cap; ++pair_i) {
+            if (!mp_ctx_extra_tag_next(&p, kbuf, sizeof(kbuf), vbuf, sizeof(vbuf))) continue;
+            char klbl[MEDIA_CUSTOM_KEY_MAX];
+            mp_format_tag_key_label(kbuf, klbl, sizeof(klbl));
+            sb_cstr(&sb, (pair_i % 3 == 0) ? "\n" : "  \xc2\xb7  ");
+            sb_cstr(&sb, klbl);
+            sb_cstr(&sb, ": ");
+            sb_cstr(&sb, vbuf);
         }
     }
 

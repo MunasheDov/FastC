@@ -284,6 +284,7 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
 
     if (f->open_col_menu && !f->modal_open) {
         st->col_menu_open = 1;
+        st->song_menu_open = 0;
         st->col_menu_x = (i32)f->mx;
         st->col_menu_y = f->col_hdr_y + f->hdr_row_h + 1;
     }
@@ -415,6 +416,7 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
 
             b32 any_cell_pressed = 0;
             b32 any_cell_hovered = 0;
+            b32 any_cell_right_clicked = 0;
             for (i32 k = 0; k < vis_count; ++k) {
                     const MpLibColDef *cd = &MP_LIB_COLS[vis_def[k]];
                     if (k > 0) {
@@ -494,9 +496,15 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
                     UISignal csig = ui_signal(app, cb);
                     if (csig.pressed) any_cell_pressed = 1;
                     if (csig.hovered) any_cell_hovered = 1;
+                    if (csig.right_clicked) any_cell_right_clicked = 1;
             }
 
-            b32 row_pressed = !f->modal_open && (any_cell_pressed ||
+            if (any_cell_right_clicked && !f->modal_open && (!f->popup_block || st->song_menu_open) &&
+                st->drag_mode == DRAG_NONE && !f->lheld) {
+                mp_open_song_menu(st, f->m, f->v, row, (i32)f->mx, (i32)f->my);
+            }
+
+            b32 row_pressed = !f->modal_open && !f->popup_block && (any_cell_pressed ||
                                               (row_hov && f->ldown && st->drag_mode == DRAG_NONE));
             if (row_pressed) {
                 st->active_list = 0;
@@ -648,7 +656,7 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
         gut->color = row->in_playlist ? f->th->ok : f->th->text_dim;
         if (f->modal_open || row->missing) gut->flags |= UI_DISABLED;
         UISignal gsig = ui_signal(app, gut);
-        if (!f->modal_open && !row->missing && gsig.pressed) {
+        if (!f->modal_open && !f->popup_block && !row->missing && gsig.pressed) {
             st->active_list = 0;
             st->drag_mode = DRAG_PAINT_PL;
             st->paint_last_row = (i32)abs_idx;

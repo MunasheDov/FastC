@@ -13,6 +13,7 @@
 #include "mp_i18n.h"
 
 #include "mp_presentation.h"
+#include "mp_context.h"
 #include "mp_overlays.h"
 #include "mp_waveform.h"
 #include "mp_actions.h"
@@ -38,6 +39,8 @@ void setup(App *app, AppState *st) {
     st->col_profile_idx = MP_PROFILE_MINIMAL;
     st->col_profile_preview = MP_PROFILE_MINIMAL;
     st->col_menu_open = 0;
+    st->song_menu_open = 0;
+    st->song_menu_just_opened = 0;
     st->col_drag_slot = -1;
     st->sort_col = MEDIA_SORT_CREATED;
     st->sort_desc = 1;

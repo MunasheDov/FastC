@@ -575,4 +575,10 @@ OsPickResult os_pick_file_dialog(const char *title, const char *start_dir,
                                  const char *filter_name, const char *filter_exts,
                                  char *out_path, usize out_cap);
 
+/* --- Reveal a File in the OS File Manager ---
+ * Opens the containing folder and selects the file where the platform supports it
+ * (Windows: explorer /select; Linux: freedesktop FileManager1 ShowItems, falling back
+ * to xdg-open on the parent folder). Returns nonzero when a launch was started. */
+b32 os_reveal_file(const char *path);
+
 #endif /* FASTC_OS_H */

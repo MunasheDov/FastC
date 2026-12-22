@@ -4780,3 +4780,80 @@ OsPickResult os_pick_file_dialog(const char *title, const char *start_dir,
     }
     return OS_PICK_UNAVAILABLE;
 }
+
+/* ---- Reveal a File in the Desktop File Manager ---- */
+
+static void linux_append_uri_encoded(char *out, usize cap, usize *pos, const char *path) {
+    static const char hex[] = "0123456789ABCDEF";
+    for (usize i = 0u; i < OS_PATH_MAX && path[i] && *pos + 4u < cap; ++i) {
+        u8 c = (u8)path[i];
+        b32 keep = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                   (c >= '0' && c <= '9') || c == '-' || c == '.' ||
+                   c == '_' || c == '~' || c == '/';
+        if (keep) {
+            out[(*pos)++] = (char)c;
+        } else {
+            out[(*pos)++] = '%';
+            out[(*pos)++] = hex[c >> 4];
+            out[(*pos)++] = hex[c & 15u];
+        }
+    }
+    out[*pos] = '\0';
+}
+
+b32 os_reveal_file(const char *path) {
+    if (!path || !path[0]) return 0;
+    char env[16];
+    if (os_env_get("FASTC_NATIVE_PICKER", env, sizeof(env)) && env[0] == '0') return 0;
+    const char *disp = getenv("DISPLAY");
+    const char *way  = getenv("WAYLAND_DISPLAY");
+    if ((!disp || !disp[0]) && (!way || !way[0])) return 0;
+
+    char parent[OS_PATH_MAX];
+    const char *slash = cstr_find_last_char(path, '/');
+    if (!slash) {
+        s8_copy_z(s8_lit("."), parent, sizeof(parent));
+    } else if (slash == path) {
+        s8_copy_z(s8_lit("/"), parent, sizeof(parent));
+    } else {
+        usize plen = (usize)(slash - path);
+        if (plen >= sizeof(parent)) plen = sizeof(parent) - 1u;
+        MemoryCopy(parent, path, plen);
+        parent[plen] = '\0';
+    }
+
+    char exe[OS_PATH_MAX];
+    if (linux_find_exe_in_path("dbus-send", exe, sizeof(exe))) {
+        char uri[OS_PATH_MAX * 3u + 16u];
+        uri[0] = 'f';
+        uri[1] = 'i';
+        uri[2] = 'l';
+        uri[3] = 'e';
+        uri[4] = ':';
+        uri[5] = '/';
+        uri[6] = '/';
+        uri[7] = '\0';
+        usize upos = 7u;
+        linux_append_uri_encoded(uri, sizeof(uri), &upos, path);
+        char arg_uri[OS_PATH_MAX * 3u + 32u];
+        cstr_fmt(arg_uri, sizeof(arg_uri), "array:string:%s", uri);
+        const char *argv[] = {
+            exe, "--session", "--dest=org.freedesktop.FileManager1",
+            "--type=method_call", "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1.ShowItems", arg_uri, "string:", NULL
+        };
+        u8 *out = NULL;
+        usize out_len = 0u;
+        i32 code = -1;
+        b32 ran = os_exec_capture(NULL, argv, NULL, 1500u, 512u, &out, &out_len, &code);
+        os_mem_free(out);
+        if (ran && code == 0) return 1;
+    }
+    if (linux_find_exe_in_path("xdg-open", exe, sizeof(exe))) {
+        const char *argv[] = { exe, parent, NULL };
+        char err[128];
+        i64 pid = os_spawn_detached(exe, argv, err, sizeof(err));
+        return pid > 0 ? 1 : 0;
+    }
+    return 0;
+}

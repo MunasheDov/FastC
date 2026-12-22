@@ -30,6 +30,7 @@ enum {
     MODAL_SF_PICKER  = 5,
     MODAL_HELP       = 6,
     MODAL_OPTIONS    = 7,
+    MODAL_DETAILS    = 8,
 };
 
 enum {

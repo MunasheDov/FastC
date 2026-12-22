@@ -3610,3 +3610,41 @@ b32 os_file_stamp(const char *path, OsFileStamp *out) {
     out->nsec = win_filetime_to_unix_nsec(fad.ftLastWriteTime);
     return 1;
 }
+
+/* ---- Reveal a File in Explorer (selects the file when possible) ---- */
+
+b32 os_reveal_file(const char *path) {
+    if (!path || !path[0]) return 0;
+    char env[16];
+    if (os_env_get("FASTC_NATIVE_PICKER", env, sizeof(env)) && env[0] == '0') return 0;
+    wchar_t *wpath = win_utf8_to_wide_alloc(path);
+    if (!wpath) return 0;
+    for (usize i = 0u; i < OS_PATH_MAX && wpath[i]; ++i) {
+        if (wpath[i] == L'/') wpath[i] = L'\\';
+    }
+    usize plen = win_wlen(wpath);
+    wchar_t params[OS_PATH_MAX + 16];
+    const wchar_t pfx[] = L"/select,\"";
+    usize pos = 0u;
+    for (usize i = 0u; pfx[i]; ++i) params[pos++] = pfx[i];
+    if (pos + plen + 2u >= (usize)(sizeof(params) / sizeof(params[0]))) {
+        free(wpath);
+        return 0;
+    }
+    for (usize i = 0u; i < plen; ++i) params[pos++] = wpath[i];
+    params[pos++] = L'"';
+    params[pos] = L'\0';
+    free(wpath);
+
+    HMODULE h_shell = LoadLibraryW(L"shell32.dll");
+    if (!h_shell) return 0;
+    typedef HINSTANCE (WINAPI *FnShellExecuteW)(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT);
+    FnShellExecuteW p_exec = (FnShellExecuteW)(void *)GetProcAddress(h_shell, "ShellExecuteW");
+    b32 ok = 0;
+    if (p_exec) {
+        HINSTANCE r = p_exec(NULL, L"open", L"explorer.exe", params, NULL, SW_SHOWNORMAL);
+        ok = ((INT_PTR)r > 32) ? 1 : 0;
+    }
+    FreeLibrary(h_shell);
+    return ok;
+}

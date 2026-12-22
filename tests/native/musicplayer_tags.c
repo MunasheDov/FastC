@@ -118,6 +118,51 @@ static b32 tags_columns_scene(const char *root) {
     MP_CHECK(mp_widget(&w, "mp_col_profile_dd") == NULL);
     MP_CHECK(mp_audit_ok(&st1));
 
+    /* Song right-click menu + details modal from a Library row. */
+    char st_key[32];
+    MP_CHECK(mp_widget_row_key(&st1, "ln_", "Starlight", st_key, sizeof(st_key)));
+    MP_CHECK(mp_widgets(&st1, &w));
+    const MpWidget *st_row = mp_widget(&w, st_key);
+    MP_CHECK(st_row != NULL);
+    i32 st_x = st_row->cx;
+    i32 st_y = st_row->cy;
+    MP_CHECK(mp_rclick_at(&st1, st_x, st_y));
+    MP_CHECK(mp_step(&st1, 2));
+    MP_CHECK(mp_widget_exists(&st1, "mp_ctx_show") && mp_widget_exists(&st1, "mp_ctx_details"));
+    MP_CHECK(mp_widget_label_eq(&st1, "mp_ctx_show", "Show in Folder"));
+    MP_CHECK(mp_widget_label_eq(&st1, "mp_ctx_details", "Details"));
+    MP_CHECK(mp_audit_ok(&st1));
+    MP_CHECK(mp_key(&st1, "esc"));
+    MP_CHECK(mp_step(&st1, 2));
+    MP_CHECK(!mp_widget_exists(&st1, "mp_ctx_details"));
+    MP_CHECK(mp_rclick_at(&st1, st_x, st_y));
+    MP_CHECK(mp_step(&st1, 2));
+    MP_CHECK(mp_widget_exists(&st1, "mp_ctx_details"));
+    MP_CHECK(mp_click_at(&st1, 10, 10));
+    MP_CHECK(mp_step(&st1, 2));
+    MP_CHECK(!mp_widget_exists(&st1, "mp_ctx_details"));
+    MP_CHECK(mp_state_eq(&st1, "modal", "0"));
+    MP_CHECK(mp_rclick_at(&st1, st_x, st_y));
+    MP_CHECK(mp_step(&st1, 2));
+    MP_CHECK(mp_click_widget(&st1, "mp_ctx_details"));
+    MP_CHECK(mp_step(&st1, 2));
+    MP_CHECK(mp_state_eq(&st1, "modal", "8"));
+    MP_CHECK(mp_widget_exists(&st1, "mp_dt_close"));
+    MP_CHECK(mp_widget_label_eq(&st1, "mp_dt_close", "Close"));
+    MP_CHECK(mp_texts_has(&st1, "t1_starlight.mp3"));
+    MP_CHECK(mp_texts_has(&st1, "MP3"));
+    MP_CHECK(mp_texts_has(&st1, "Starlight"));
+    MP_CHECK(mp_texts_has(&st1, "Alice Composer"));
+    MP_CHECK(mp_texts_has(&st1, "Midnight Echoes"));
+    MP_CHECK(mp_texts_has(&st1, "2023"));
+    MP_CHECK(mp_texts_has(&st1, "44.1 kHz"));
+    MP_CHECK(mp_texts_has(&st1, "Mood"));
+    MP_CHECK(mp_texts_has(&st1, "Chill"));
+    MP_CHECK(mp_audit_ok(&st1));
+    MP_CHECK(mp_click_widget(&st1, "mp_dt_close"));
+    MP_CHECK(mp_step(&st1, 2));
+    MP_CHECK(mp_state_eq(&st1, "modal", "0"));
+
     MP_CHECK(tags_set_filter(&st1, "author:alice"));
     MP_CHECK(mp_texts_has(&st1, "Music (1 / 5"));
     MP_CHECK(mp_widget_label_eq(&st1, "ln_0", "Starlight"));
@@ -264,6 +309,31 @@ static b32 tags_columns_scene(const char *root) {
     MP_CHECK(mp_click_widget(&st1, "lg_0"));
     MP_CHECK(mp_step(&st1, 2));
     MP_CHECK(mp_widget_exists(&st1, "pn_0") && mp_widget_exists(&st1, "pl_0"));
+
+    /* Playlist row right-click menu: details opens and closes, reveal is a safe headless no-op. */
+    MP_CHECK(mp_widgets(&st1, &w));
+    const MpWidget *pn0 = mp_widget(&w, "pn_0");
+    MP_CHECK(pn0 != NULL);
+    i32 pn0x = pn0->cx;
+    i32 pn0y = pn0->cy;
+    MP_CHECK(mp_rclick_at(&st1, pn0x, pn0y));
+    MP_CHECK(mp_step(&st1, 2));
+    MP_CHECK(mp_widget_exists(&st1, "mp_ctx_details"));
+    MP_CHECK(mp_click_widget(&st1, "mp_ctx_details"));
+    MP_CHECK(mp_step(&st1, 2));
+    MP_CHECK(mp_state_eq(&st1, "modal", "8"));
+    MP_CHECK(mp_widget_exists(&st1, "mp_dt_close"));
+    MP_CHECK(mp_audit_ok(&st1));
+    MP_CHECK(mp_key(&st1, "esc"));
+    MP_CHECK(mp_step(&st1, 2));
+    MP_CHECK(mp_state_eq(&st1, "modal", "0"));
+    MP_CHECK(mp_rclick_at(&st1, pn0x, pn0y));
+    MP_CHECK(mp_step(&st1, 2));
+    MP_CHECK(mp_widget_exists(&st1, "mp_ctx_show"));
+    MP_CHECK(mp_click_widget(&st1, "mp_ctx_show"));
+    MP_CHECK(mp_step(&st1, 2));
+    MP_CHECK(!mp_widget_exists(&st1, "mp_ctx_details"));
+    MP_CHECK(mp_state_eq(&st1, "modal", "0"));
     MP_CHECK(mp_stop(&st1));
 
     MpSession st2;
@@ -1186,6 +1256,32 @@ static b32 tags_i18n_scene(const char *root) {
     mp_ctrl_key(&si, "y");
     MP_CHECK(mp_step(&si, 2));
     MP_CHECK(mp_texts_has(&si, "ライブラリ"));
+
+    /* Localized song context menu and details modal labels. */
+    MP_CHECK(mp_widgets(&si, &w));
+    const MpWidget *ja_row = mp_widget(&w, "ln_0");
+    MP_CHECK(ja_row != NULL);
+    i32 ja_rx = ja_row->cx;
+    i32 ja_ry = ja_row->cy;
+    MP_CHECK(mp_rclick_at(&si, ja_rx, ja_ry));
+    MP_CHECK(mp_step(&si, 2));
+    MP_CHECK(mp_widget_label_eq(&si, "mp_ctx_show", "フォルダで表示"));
+    MP_CHECK(mp_widget_label_eq(&si, "mp_ctx_details", "詳細"));
+    MP_CHECK(mp_audit_ok(&si));
+    MP_CHECK(mp_click_widget(&si, "mp_ctx_details"));
+    MP_CHECK(mp_step(&si, 2));
+    MP_CHECK(mp_state_eq(&si, "modal", "8"));
+    MP_CHECK(mp_widget_label_eq(&si, "mp_dt_close", "閉じる"));
+    MP_CHECK(mp_texts_has(&si, "詳細"));
+    MP_CHECK(mp_texts_has(&si, "ファイル名"));
+    MP_CHECK(mp_texts_has(&si, "場所"));
+    MP_CHECK(mp_texts_has(&si, "形式"));
+    MP_CHECK(mp_texts_has(&si, "サイズ"));
+    MP_CHECK(mp_texts_has(&si, "サンプルレート"));
+    MP_CHECK(mp_audit_ok(&si));
+    MP_CHECK(mp_key(&si, "esc"));
+    MP_CHECK(mp_step(&si, 2));
+    MP_CHECK(mp_state_eq(&si, "modal", "0"));
     MP_CHECK(mp_stop(&si));
     MP_CHECK(mp_file_contains(state_i18n, "lang\tja"));
     MpSession si2;
