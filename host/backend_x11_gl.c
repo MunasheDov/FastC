@@ -3189,7 +3189,7 @@ int backend_init(int headless, int win_w, int win_h) {
     int create_x = g_win_geom.has_pos ? g_win_geom.x : g_work_x;
     int create_y = g_win_geom.has_pos ? g_win_geom.y : g_work_y;
     usize base_events = ExposureMask | KeyPressMask | KeyReleaseMask | FocusChangeMask |
-                        ButtonPressMask | ButtonReleaseMask | PointerMotionMask |
+                        ButtonPressMask | ButtonReleaseMask | PointerMotionMask | LeaveWindowMask |
                         StructureNotifyMask | PropertyChangeMask;
 
     char sw_env[32];
@@ -3366,7 +3366,11 @@ int backend_init(int headless, int win_w, int win_h) {
         }
     }
     icon_atlas_rebuild(g_dpi_scale);
-    snprintf(g_last_title, sizeof(g_last_title), "Live-C Platform (%.200s)", g_rt.app_dir);
+    if (g_rt.guest.app_title[0]) {
+        s8_copy_z(s8_from_cstr(g_rt.guest.app_title), g_last_title, sizeof(g_last_title));
+    } else {
+        snprintf(g_last_title, sizeof(g_last_title), "Live-C Platform (%.200s)", g_rt.app_dir);
+    }
     x11_apply_utf8_title(g_last_title);
 
     /* Explicit resizable hints: enforce sane minimum size, never lock max size. */
@@ -4132,6 +4136,13 @@ void backend_pump_events(void) {
 #endif
                 g_rt.in.mouse_pos.x = (float)ev.xmotion.x / g_dpi_scale;
                 g_rt.in.mouse_pos.y = (float)ev.xmotion.y / g_dpi_scale;
+                break;
+            case LeaveNotify:
+                if (ev.xcrossing.mode == NotifyNormal && !g_rt.in.held_mouse) {
+                    g_rt.in.mouse_pos.x = -1.0f;
+                    g_rt.in.mouse_pos.y = -1.0f;
+                    g_rt.force_redraw = 1;
+                }
                 break;
             case ButtonPress: {
 #ifdef USE_LIBTCC_JIT

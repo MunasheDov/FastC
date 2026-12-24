@@ -231,6 +231,8 @@ static HWND  g_hwnd = NULL;
 static WindowGeometry g_win_geom;
 static b32   g_win_shown = 0;
 static b32   g_win_pending_show = 0;
+static b32   g_win_pending_maximize = 0;
+static b32   g_mouse_tracked = 0;
 static int   g_cur_cursor = UI_CURSOR_DEFAULT;
 static char  g_last_title[256];
 static wchar_t g_high_surrogate = 0;
@@ -2042,7 +2044,8 @@ static void win_sync_titlebar_theme(HWND hwnd, b32 is_dark) {
 static void win_reveal_if_pending(void) {
     if (!g_win_pending_show || !g_hwnd) return;
     g_win_pending_show = 0;
-    ShowWindow(g_hwnd, SW_SHOW);
+    ShowWindow(g_hwnd, g_win_pending_maximize ? SW_SHOWMAXIMIZED : SW_SHOW);
+    g_win_pending_maximize = 0;
     UpdateWindow(g_hwnd);
     g_win_shown = 1;
 }
@@ -2061,9 +2064,11 @@ void backend_set_live_repaint(void (*fn)(void *ctx), void *ctx) {
 
 void backend_activate_window(void) {
     if (g_headless || !g_hwnd) return;
+    b32 show_max = g_win_pending_maximize;
     g_win_pending_show = 0;
+    g_win_pending_maximize = 0;
     if (IsIconic(g_hwnd)) ShowWindow(g_hwnd, SW_RESTORE);
-    else ShowWindow(g_hwnd, SW_SHOW);
+    else ShowWindow(g_hwnd, show_max ? SW_SHOWMAXIMIZED : SW_SHOW);
     g_win_shown = 1;
     BringWindowToTop(g_hwnd);
     SetForegroundWindow(g_hwnd);
@@ -2122,6 +2127,10 @@ static HICON win_create_hicon_argb(const u32 *argb, i32 w, i32 h) {
     }
     HBITMAP h_mask = mask_bits ? CreateBitmap(w, h, 1, 1, mask_bits) : NULL;
     if (mask_heap) free(mask_bits);
+    if (!h_mask) {
+        DeleteObject(h_color);
+        return NULL;
+    }
     ICONINFO ii;
     memset(&ii, 0, sizeof(ii));
     ii.fIcon = TRUE;
@@ -2635,9 +2644,20 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DPICHANGED: {
             UINT new_dpi = HIWORD(wp);
             if (new_dpi >= 72 && new_dpi <= 480) {
+                f32 old_scale = g_dpi_scale;
                 float ns = Clamp(1.0f, (float)new_dpi / 96.0f, 4.0f);
                 if (fabsf(ns - 1.0f) < 0.03f) ns = 1.0f;
                 g_dpi_scale = ns;
+                if (g_phys_w > 0 && g_phys_h > 0) {
+                    g_rt.win_w = Max(1, (int)floorf((float)g_phys_w / g_dpi_scale + 0.5f));
+                    g_rt.win_h = Max(1, (int)floorf((float)g_phys_h / g_dpi_scale + 0.5f));
+                }
+                if (old_scale > 0.0f && g_dpi_scale > 0.0f &&
+                    g_rt.in.mouse_pos.x >= 0.0f && g_rt.in.mouse_pos.y >= 0.0f) {
+                    f32 ratio = old_scale / g_dpi_scale;
+                    g_rt.in.mouse_pos.x *= ratio;
+                    g_rt.in.mouse_pos.y *= ratio;
+                }
                 if (g_sw_mode) {
                     sw_rebuild_icon_atlas();
                 } else {
@@ -2708,6 +2728,10 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_KILLFOCUS:
             win_reset_input_state();
+            g_mouse_tracked = 0;
+            g_rt.in.mouse_pos.x = -1.0f;
+            g_rt.in.mouse_pos.y = -1.0f;
+            g_rt.force_redraw = 1;
             return 0;
         case WM_ENTERMENULOOP:
             win_reset_input_state();
@@ -2723,8 +2747,20 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
         case WM_MOUSEMOVE:
+            if (!g_mouse_tracked) {
+                TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
+                if (TrackMouseEvent(&tme)) g_mouse_tracked = 1;
+            }
             win_set_mouse(lp);
             g_rt.force_redraw = 1;
+            return 0;
+        case WM_MOUSELEAVE:
+            g_mouse_tracked = 0;
+            if (!g_rt.in.held_mouse) {
+                g_rt.in.mouse_pos.x = -1.0f;
+                g_rt.in.mouse_pos.y = -1.0f;
+                g_rt.force_redraw = 1;
+            }
             return 0;
         case WM_LBUTTONDOWN:
             SetCapture(hwnd);
@@ -3110,6 +3146,8 @@ int backend_init(int headless, int win_w, int win_h) {
     g_phys_h = win_h;
     g_win_shown = 0;
     g_win_pending_show = 0;
+    g_win_pending_maximize = 0;
+    g_mouse_tracked = 0;
     g_dwm_dark_applied = -1;
     g_in_size_move = 0;
     g_in_live_repaint = 0;
@@ -3292,6 +3330,15 @@ int backend_init(int headless, int win_w, int win_h) {
     g_win_geom.has_pos = 1;
     g_rt.sup.win_geom = g_win_geom;
 
+    if (g_win_geom.maximized) {
+        int border_w = (rc.right - rc.left) - req_phys_w;
+        int border_h = (rc.bottom - rc.top) - req_phys_h;
+        if (border_w < 0) border_w = 0;
+        if (border_h < 0) border_h = 0;
+        cw = Max(HOST_WIN_MIN_W, mon_w - border_w);
+        ch = Max(HOST_WIN_MIN_H, mon_h - border_h);
+    }
+
     char sw_env[16];
     b32 force_sw = 0;
     if (os_env_get("FASTC_SW_RENDER", sw_env, sizeof(sw_env)) && sw_env[0] == '1') {
@@ -3313,26 +3360,16 @@ int backend_init(int headless, int win_w, int win_h) {
     }
 
     if (g_win_geom.maximized) {
-        /* Present one themed background clear before maximizing so DWM avoids a white flash
-         * while still letting GetClientRect report the true maximized size for frame 1. */
-        if (g_sw_mode) {
-            if (sw_ensure_dib(cw, ch)) sw_canvas_clear(&g_sw_canvas, ui_theme()->canvas_bg);
-        } else if (g_swap && g_d3d_ready) {
-            begin_frame(cw, ch);
-            IDXGISwapChain_Present(g_swap, 0, 0);
-        }
-        ShowWindow(g_hwnd, SW_SHOWMAXIMIZED);
-        UpdateWindow(g_hwnd);
-        if (GetClientRect(g_hwnd, &crect)) {
-            cw = Max(1, (int)(crect.right - crect.left));
-            ch = Max(1, (int)(crect.bottom - crect.top));
-        }
-        g_win_shown = 1;
-        g_win_pending_show = 0;
+        /* Defer ShowWindow(SW_SHOWMAXIMIZED) until immediately after frame 1 presents
+         * so the first visible frame renders with the saved theme and matching DWM titlebar. */
+        g_win_shown = 0;
+        g_win_pending_show = 1;
+        g_win_pending_maximize = 1;
     } else {
         /* Defer ShowWindow until immediately after frame 1 presents to eliminate startup flash. */
         g_win_shown = 0;
         g_win_pending_show = 1;
+        g_win_pending_maximize = 0;
     }
     g_phys_w = cw;
     g_phys_h = ch;

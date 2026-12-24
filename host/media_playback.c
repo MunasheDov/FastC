@@ -258,7 +258,7 @@ void media_advance_track_locked(int direction, int from_eof) {
             any_missing = 1;
             next_idx = media_step_track_idx_locked(src, cur, next_idx, n, direction, from_eof);
         }
-        if (any_missing && g_media.view) {
+        if (any_missing && g_media.view && !(from_eof && g_media.loop_mode == MEDIA_LOOP_OFF)) {
             cstr_fmt(g_media.view->error_text, sizeof(g_media.view->error_text),
                      "No playable songs found (playlist files missing on disk)");
             media_publish_view_locked();
@@ -276,7 +276,7 @@ void media_advance_track_locked(int direction, int from_eof) {
             any_missing = 1;
             next_idx = media_step_track_idx_locked(src, cur, next_idx, n, direction, from_eof);
         }
-        if (any_missing && g_media.view) {
+        if (any_missing && g_media.view && !(from_eof && g_media.loop_mode == MEDIA_LOOP_OFF)) {
             cstr_fmt(g_media.view->error_text, sizeof(g_media.view->error_text),
                      "No playable songs found (library files missing on disk)");
             media_publish_view_locked();

@@ -356,6 +356,7 @@ extern void            media_poll_presence(i32 minimized, i32 focus_gained);
     .updater_init = NULL,
     .updater_shutdown = NULL,
     .updater_set_wake_fn = NULL,
+    .updater_set_pre_restart_fn = NULL,
     .updater_api = NULL,
     .updater_needs_redraw = NULL,")
     if(_use_updater)
@@ -366,6 +367,7 @@ extern void            media_poll_presence(i32 minimized, i32 focus_gained);
     .updater_init = updater_init,
     .updater_shutdown = updater_shutdown,
     .updater_set_wake_fn = updater_set_wake_fn,
+    .updater_set_pre_restart_fn = updater_set_pre_restart_fn,
     .updater_api = updater_api,
     .updater_needs_redraw = updater_needs_redraw,")
     endif()

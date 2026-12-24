@@ -2486,7 +2486,7 @@ static b32 instance_try_send(const char *sock_path, const void *msg, usize len) 
 
 static int instance_lock_open(const char *lock_path, b32 *out_busy) {
     if (out_busy) *out_busy = 0;
-    int fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    int fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return -1;
     for (int tries = 0; tries < 8; ++tries) {
         if (flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;

@@ -52,6 +52,7 @@ typedef struct FastCAppMeta {
     b32               (*updater_init)(const UpdaterConfig *cfg);
     void              (*updater_shutdown)(void);
     void              (*updater_set_wake_fn)(void (*fn)(void));
+    void              (*updater_set_pre_restart_fn)(void (*fn)(void));
     const UpdaterAPI *(*updater_api)(void);
     b32               (*updater_needs_redraw)(void);
     u32                has_treemap;

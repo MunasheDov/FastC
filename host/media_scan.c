@@ -1084,7 +1084,11 @@ void media_scan_job(const void *raw_req, void *user_ctx) {
         return;
     }
 
-    u32 my_gen = __atomic_load_n(&g_media.scan_gen, __ATOMIC_ACQUIRE);
+    u32 my_gen = req->gen;
+    if (media_scan_cancelled(my_gen)) {
+        media_scan_clear_busy_if_latest(my_gen);
+        return;
+    }
 
     char root[MEDIA_PATH_MAX];
     s8_copy_z(s8_from_cstr(req->dir), root, sizeof(root));
@@ -1683,6 +1687,7 @@ void media_set_dir_internal(const char *dir_path, b32 record_undo) {
         media_record_undo_point_locked(MEDIA_SNAP_STRUCTURAL);
     }
     u32 gen = __atomic_add_fetch(&g_media.scan_gen, 1u, __ATOMIC_ACQ_REL);
+    req.gen = gen;
     if (g_media.scanner) {
         __atomic_store_n(&g_media.queued_scan_gen, gen, __ATOMIC_RELEASE);
         __atomic_store_n(&g_media.view->scan_busy, 1u, __ATOMIC_RELEASE);
@@ -2546,6 +2551,7 @@ static void media_rescan_internal(b32 force_reprobe) {
     s8_copy_z(s8_from_cstr(g_media.view->music_dir), req.dir, sizeof(req.dir));
     if (req.dir[0] && g_media.scanner) {
         u32 gen = __atomic_add_fetch(&g_media.scan_gen, 1u, __ATOMIC_ACQ_REL);
+        req.gen = gen;
         __atomic_store_n(&g_media.queued_scan_gen, gen, __ATOMIC_RELEASE);
         __atomic_store_n(&g_media.view->scan_busy, 1u, __ATOMIC_RELEASE);
         os_worker_submit(g_media.scanner, &req);

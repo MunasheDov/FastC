@@ -27,6 +27,7 @@ typedef struct {
     int last_host_undo_cursor;
     int last_pl_rect[4];
     int last_scan_rev;
+    b32 prefs_synced;
     int modal;
     int modal_choice;
     int modal_scroll;

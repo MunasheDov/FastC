@@ -338,6 +338,8 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
             st->sf_filter_buf[0] = '\0';
             st->sf_modal_scroll = 0;
             st->sf_modal_choice = 0;
+            g_sfm_vlist.scroll_px = 0.0f;
+            g_sfm_vlist.target_px = 0.0f;
         } else {
             mp_dismiss_menus_and_previews(st);
             MemoryZero(&g_sfm_vlist, sizeof(g_sfm_vlist));
@@ -584,11 +586,12 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
     if (scr_w > 0 && card_wf > (f32)scr_w) card_wf = (f32)scr_w;
     i32 card_x = Max(0, (i32)(((f32)scr_w - card_wf) * 0.5f));
     i32 body_x = card_x + 12;
+    i32 card_y = Max(0, (scr_h - mh) / 2);
     DrawRect sf_list_rect = g_sfm_has_sb_bounds
         ? draw_rect(body_x, g_sfm_sb_bounds.y,
                     Max(10, g_sfm_sb_bounds.x + g_sfm_sb_bounds.w - body_x), g_sfm_sb_bounds.h)
-        : draw_rect(body_x, Max(0, (scr_h - mh) / 2),
-                    Max(20, (i32)card_wf - 24), (i32)sf_view_h);
+        : draw_rect(body_x, card_y + (active_midi ? 164 : 132),
+                    Max(20, (i32)card_wf - 24), Max(60, Min((i32)sf_view_h, mh - 180)));
     UIVListResult sf_vr = ui_vlist_update(app, &g_sfm_vlist, sf_vis_n, sf_row_step, sf_view_h,
                                           sf_list_rect, sf_show_sb ? 10 : 0, !sf_dd_open, 0,
                                           &g_sfm_drag_mode, 1);

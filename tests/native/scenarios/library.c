@@ -316,6 +316,27 @@ static i32 test_pathological_hardening(void) {
         goto done;
     }
 
+    /* 7b. Unbound playlist entries must NOT flash as missing while scan_revision == 0. */
+    os_mutex_lock(g_media.mu);
+    u32 saved_rev = g_media.view->scan_revision;
+    g_media.view->scan_revision = 0u;
+    media_push_playlist_entry_locked("pending_track.wav", 0ULL, -1);
+    media_publish_view_locked();
+    b32 pre_scan_clean = (g_media.view->playlist_missing == 0u &&
+                          g_media.view->pl_count > 0u &&
+                          g_media.view->pl_rows[0].missing == 0u) ? 1 : 0;
+    g_media.view->scan_revision = saved_rev > 0u ? saved_rev : 1u;
+    media_publish_view_locked();
+    b32 post_scan_marked = (g_media.view->playlist_missing == 1u &&
+                            g_media.view->pl_count > 0u &&
+                            g_media.view->pl_rows[0].missing == 1u) ? 1 : 0;
+    os_mutex_unlock(g_media.mu);
+    media_playlist_clear();
+    if (!pre_scan_clean || !post_scan_marked) {
+        err = __LINE__;
+        goto done;
+    }
+
     /* Wait for scan to see empty.wav, then play under MEDIA_LOOP_ONE and verify circuit breaker stops it. */
     for (i32 w = 0; w < 100 && media_view()->filtered_tracks == 0u; ++w) {
         os_sleep_ms(10u);

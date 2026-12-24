@@ -163,7 +163,9 @@ static void win_strip_long_prefix_w(const wchar_t *in, wchar_t *out, usize out_c
                 MemoryCopy(out + 2, in + 8, (tail_len + 1) * sizeof(wchar_t));
                 return;
             }
-        } else {
+        } else if (((in[4] >= L'A' && in[4] <= L'Z') ||
+                    (in[4] >= L'a' && in[4] <= L'z')) &&
+                   in[5] == L':' && in[6] == L'\\') {
             usize tail_len = win_wlen(in + 4);
             if (tail_len + 1 <= out_cap) {
                 MemoryCopy(out, in + 4, (tail_len + 1) * sizeof(wchar_t));

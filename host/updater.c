@@ -80,6 +80,7 @@ typedef struct {
     int             orig_argc;
     char          **orig_argv;
     void          (*wake_fn)(void);
+    void          (*pre_restart_fn)(void);
 } UpdaterRuntime;
 
 static UpdaterRuntime g_upd;
@@ -875,6 +876,10 @@ void updater_set_wake_fn(void (*fn)(void)) {
     __atomic_store_n(&g_upd.wake_fn, fn, __ATOMIC_RELEASE);
 }
 
+void updater_set_pre_restart_fn(void (*fn)(void)) {
+    __atomic_store_n(&g_upd.pre_restart_fn, fn, __ATOMIC_RELEASE);
+}
+
 static void dl_progress_cb(u64 received, u64 total, void *ctx) {
     (void)ctx;
     os_mutex_lock(g_upd.mu);
@@ -1569,6 +1574,8 @@ void updater_apply_and_restart(void) {
         os_mutex_unlock(g_upd.mu);
         return;
     }
+    void (*pre_restart)(void) = __atomic_load_n(&g_upd.pre_restart_fn, __ATOMIC_ACQUIRE);
+    if (pre_restart) pre_restart();
     if (!relaunch_exe_direct(g_upd.exe_path, g_upd.orig_argc, g_upd.orig_argv, err, sizeof(err))) {
         os_mutex_lock(g_upd.mu);
         g_upd.view.state = UPDATER_ERROR;

@@ -2301,6 +2301,7 @@ void media_restore_undo_snap_locked(i32 idx) {
                     media_codec_probe(ep, fmt, &d, &sr);
                     h = media_hash_audio_file_fast(ep, est.size);
                 }
+                if (!media_f32_finite(d) || d < 0.0f || d > 86400.0f * 30.0f) d = 0.0f;
                 t->duration_sec = d;
                 t->sample_rate = sr;
                 t->file_size = est.size;
@@ -2457,6 +2458,7 @@ void media_restore_undo_snap_locked(i32 idx) {
         sreq.mode = MEDIA_SCAN_FULL;
         s8_copy_z(s8_from_cstr(s->music_dir), sreq.dir, sizeof(sreq.dir));
         u32 gen = __atomic_add_fetch(&g_media.scan_gen, 1u, __ATOMIC_ACQ_REL);
+        sreq.gen = gen;
         __atomic_store_n(&g_media.queued_scan_gen, gen, __ATOMIC_RELEASE);
         if (g_media.view) __atomic_store_n(&g_media.view->scan_busy, 1u, __ATOMIC_RELEASE);
         os_worker_submit(g_media.scanner, &sreq);
@@ -2595,7 +2597,7 @@ void media_meta_cache_load(MetaCache *mc, const char *app_name, const char *root
     }
     char hdr_root[OS_PATH_MAX];
     if (hc.ok && s8_eq(hc.head, s8_lit("# FastC MediaMeta v2")) &&
-        hc.tail.len < (isize)sizeof(hdr_root) &&
+        hc.tail.len < (isize)(escaped_v2 ? 2u * sizeof(hdr_root) : sizeof(hdr_root)) &&
         ((escaped_v2 ? media_unescape_s8(hc.tail, hdr_root, sizeof(hdr_root))
                      : (s8_copy_z(hc.tail, hdr_root, sizeof(hdr_root)), 0u)),
          media_path_eq(hdr_root, root))) {

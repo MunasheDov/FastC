@@ -52,7 +52,10 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
 
     const char *lib_name = mp_t(st, MP_STR_LIB_TITLE);
     f->miss_suf = mp_t(st, MP_STR_LIB_MISSING_SUFFIX);
-    if (f->v->filter_query[0] && f->v->missing_tracks > 0u) {
+    if (f->v->scan_revision == 0u && f->v->total_tracks == 0u) {
+        cstr_fmt(f->lib_hdr_buf, sizeof(f->lib_hdr_buf), "%s (%s)",
+                 lib_name, mp_t(st, MP_STR_LIB_SCANNING));
+    } else if (f->v->filter_query[0] && f->v->missing_tracks > 0u) {
         cstr_fmt(f->lib_hdr_buf, sizeof(f->lib_hdr_buf), "%s (%u / %u \xc2\xb7 %s \xc2\xb7 %u %s)",
                  lib_name, f->v->filtered_tracks, f->v->total_tracks, f->lib_dur_s, f->v->missing_tracks, f->miss_suf);
     } else if (f->v->filter_query[0]) {
@@ -420,8 +423,9 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
         err->color = f->th->err;
     } else if (f->v->filtered_tracks == 0) {
         UIWidget *emp = ui_label(app, "mp_lib_empty", "%s",
-            f->v->scan_busy ? mp_t(st, MP_STR_LIB_SCAN_EMPTY_HINT)
-                         : mp_t(st, MP_STR_LIB_EMPTY_HINT));
+            (f->v->scan_busy || f->v->scan_revision == 0u)
+                ? mp_t(st, MP_STR_LIB_SCAN_EMPTY_HINT)
+                : mp_t(st, MP_STR_LIB_EMPTY_HINT));
         emp->width = ui_fill();
         emp->height = ui_px((f32)(f->list_row_h + 4));
         emp->flags |= UI_ELLIPSIS;
@@ -429,7 +433,7 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
     } else {
         i32 lib_avail = Max(0, (i32)lib_cnt - lib_win_base);
         i32 w_lib_safe = (ext_rm_w > 0 ? 5 : 4) + 2 * vis_count;
-        i32 safe_lib_rows = Max(1, 1500 / Max(1, w_lib_safe + 6));
+        i32 safe_lib_rows = Max(1, 3800 / Max(1, w_lib_safe + 6));
         lib_rows_to_draw = Min(Min(f->lib_vis + 2, Min(MEDIA_WINDOW_ROWS, safe_lib_rows)), lib_avail);
         for (i32 r = 0; r < lib_rows_to_draw; ++r) {
             const MediaRow *row = &f->v->lib_rows[lib_win_base + r];

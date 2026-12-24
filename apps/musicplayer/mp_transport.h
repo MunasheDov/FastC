@@ -244,6 +244,8 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
 
     /* ---- 3. Compact Transport Bar + Framed Action Buttons + Wheel-Scrollable Volume ---- */
     i32 ico_btn_w = Max(28, f->ctrl_h + 2);
+    i32 play_btn_w = Max(42, f->ctrl_h + 16);
+    f32 sf_dd_x = (f32)f->view_x + 4.0f;
     UIWidget *trans = ui_row(app, "mp_trans");
     mp_style_box(trans, 0, f->trans_bar_h, 4.0f, f->th->chrome_active_bg);
     trans->gap = 5;
@@ -253,6 +255,7 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
                                          mp_t(st, MP_STR_TIP_TO_START));
     btn_start->width = ui_px((f32)ico_btn_w);
     btn_start->height = ui_px((f32)f->ctrl_h);
+    sf_dd_x += (f32)ico_btn_w + 5.0f;
     if (!f->v->has_track || f->modal_open) btn_start->flags |= UI_DISABLED;
     if (!f->modal_open && f->v->has_track && ui_clicked(app, btn_start)) {
         mp_dispatch_action(app, st, f->m, f->v, MP_ACT_PREV_TRACK, 0, &f->act_env);
@@ -262,8 +265,10 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
         UIWidget *btn_back5 = ui_button(app, "mp_back5", "-5s");
         ui_apply_role(btn_back5, UI_ROLE_SECONDARY);
         f32 back5_tw = ui_measure_text_px(app, FONT_REGULAR, f->live_font_px, "-5s", -1) + 14.0f;
-        btn_back5->width = ui_px(Max(34.0f, back5_tw));
+        f32 back5_w = Max(34.0f, back5_tw);
+        btn_back5->width = ui_px(back5_w);
         btn_back5->height = ui_px((f32)f->ctrl_h);
+        sf_dd_x += back5_w + 5.0f;
         btn_back5->flags |= UI_ELLIPSIS;
         btn_back5->tooltip = mp_t(st, MP_STR_TIP_BACK5);
         if (!f->v->has_track || f->modal_open) btn_back5->flags |= UI_DISABLED;
@@ -277,8 +282,9 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
     UIWidget *btn_play = ui_icon_button(app, "mp_play",
                                         show_playing ? UI_ICON_PAUSE : UI_ICON_PLAY,
                                         UI_ROLE_SECONDARY, NULL);
-    btn_play->width = ui_px((f32)Max(42, f->ctrl_h + 16));
+    btn_play->width = ui_px((f32)play_btn_w);
     btn_play->height = ui_px((f32)f->ctrl_h);
+    sf_dd_x += (f32)play_btn_w + 5.0f;
     if (f->modal_open) btn_play->flags |= UI_DISABLED;
     if (!f->modal_open && ui_clicked(app, btn_play)) {
         mp_dispatch_action(app, st, f->m, f->v, MP_ACT_PLAY_PAUSE, 0, &f->act_env);
@@ -288,8 +294,10 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
         UIWidget *btn_fwd5 = ui_button(app, "mp_fwd5", "+5s");
         ui_apply_role(btn_fwd5, UI_ROLE_SECONDARY);
         f32 fwd5_tw = ui_measure_text_px(app, FONT_REGULAR, f->live_font_px, "+5s", -1) + 14.0f;
-        btn_fwd5->width = ui_px(Max(34.0f, fwd5_tw));
+        f32 fwd5_w = Max(34.0f, fwd5_tw);
+        btn_fwd5->width = ui_px(fwd5_w);
         btn_fwd5->height = ui_px((f32)f->ctrl_h);
+        sf_dd_x += fwd5_w + 5.0f;
         btn_fwd5->flags |= UI_ELLIPSIS;
         btn_fwd5->tooltip = mp_t(st, MP_STR_TIP_FWD5);
         if (!f->v->has_track || f->modal_open) btn_fwd5->flags |= UI_DISABLED;
@@ -302,12 +310,14 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
                                        mp_t(st, MP_STR_TIP_TO_END));
     btn_end->width = ui_px((f32)ico_btn_w);
     btn_end->height = ui_px((f32)f->ctrl_h);
+    sf_dd_x += (f32)ico_btn_w + 5.0f;
     if (!f->v->has_track || f->modal_open) btn_end->flags |= UI_DISABLED;
     if (!f->modal_open && f->v->has_track && ui_clicked(app, btn_end)) {
         mp_dispatch_action(app, st, f->m, f->v, MP_ACT_NEXT_TRACK, 0, &f->act_env);
     }
 
     ui_separator_v(app, "mp_tsep1", (f32)f->ctrl_h);
+    sf_dd_x += 1.0f + 5.0f;
 
     const char *loop_tips[3] = {
         mp_t(st, MP_STR_TIP_LOOP_OFF),
@@ -320,6 +330,7 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
                                                loop_tips[Clamp(0, st->loop_mode, 2)]);
     btn_loop->width = ui_px((f32)ico_btn_w);
     btn_loop->height = ui_px((f32)f->ctrl_h);
+    sf_dd_x += (f32)ico_btn_w + 5.0f;
     if (f->modal_open) btn_loop->flags |= UI_DISABLED;
     if (!f->modal_open && ui_clicked(app, btn_loop)) mp_dispatch_action(app, st, f->m, f->v, MP_ACT_LOOP, 0, &f->act_env);
 
@@ -328,6 +339,7 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
                                                st->shuffle ? mp_t(st, MP_STR_TIP_SHUFFLE_ON) : mp_t(st, MP_STR_TIP_SHUFFLE_OFF));
     btn_shuf->width = ui_px((f32)ico_btn_w);
     btn_shuf->height = ui_px((f32)f->ctrl_h);
+    sf_dd_x += (f32)ico_btn_w + 5.0f;
     if (f->modal_open) btn_shuf->flags |= UI_DISABLED;
     if (!f->modal_open && ui_clicked(app, btn_shuf)) mp_dispatch_action(app, st, f->m, f->v, MP_ACT_SHUFFLE, 0, &f->act_env);
 
@@ -335,6 +347,7 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
      * Commits on click/Enter only (no hover disk loads). Right-click opens Global/Manager modal. */
     if (f->v->has_track && f->v->track_format == MEDIA_FMT_MIDI) {
         ui_separator_v(app, "mp_tsep_sf", (f32)f->ctrl_h);
+        sf_dd_x += 1.0f + 5.0f;
 
         i32 sf_n = 0;
         i32 sf_cur = 0;
@@ -446,7 +459,7 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
         }
         if (f->modal_open) sf_dd->flags |= UI_DISABLED;
         UISignal sf_sig = ui_signal(app, sf_dd);
-        st->sf_dd_rect[0] = (f32)(f->view_x + 340);
+        st->sf_dd_rect[0] = sf_dd_x;
         st->sf_dd_rect[1] = (f32)(f->view_y + f->win_h - f->ctrl_h - 6);
         st->sf_dd_rect[2] = sf_dd_w;
         st->sf_dd_rect[3] = (f32)f->ctrl_h;

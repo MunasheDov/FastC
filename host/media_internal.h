@@ -168,6 +168,7 @@ enum {
 
 typedef struct {
     u32  mode;
+    u32  gen;
     char dir[MEDIA_PATH_MAX];
 } MediaScanReq;
 

@@ -23,7 +23,10 @@ static void mp_draw_playlist(App *app, AppState *st, MpFrame *f) {
     mp_format_time(f->v->playlist_total_sec, f->pl_dur_s, sizeof(f->pl_dur_s));
 
     const char *pl_name = mp_t(st, MP_STR_PL_TITLE);
-    if (f->v->playlist_missing > 0u) {
+    if (f->v->scan_revision == 0u && f->v->playlist_count > 0u && f->v->playlist_total_sec <= 0.0) {
+        cstr_fmt(f->pl_hdr_buf, sizeof(f->pl_hdr_buf), "%s (%u)",
+                 pl_name, f->v->playlist_count);
+    } else if (f->v->playlist_missing > 0u) {
         cstr_fmt(f->pl_hdr_buf, sizeof(f->pl_hdr_buf), "%s (%u \xc2\xb7 %s \xc2\xb7 %u %s)",
                  pl_name, f->v->playlist_count, f->pl_dur_s, f->v->playlist_missing, f->miss_suf);
     } else {
@@ -276,6 +279,8 @@ static void mp_draw_playlist(App *app, AppState *st, MpFrame *f) {
             char lbuf[24];
             if (row->missing) {
                 s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_MISSING_TAG)), lbuf, sizeof(lbuf));
+            } else if (row->track_id == 0xFFFFFFFFu && f->v->scan_revision == 0u) {
+                s8_copy_z(s8_lit("--:--"), lbuf, sizeof(lbuf));
             } else {
                 mp_format_time((f64)f->m->row_effective_dur(row), lbuf, sizeof(lbuf));
             }

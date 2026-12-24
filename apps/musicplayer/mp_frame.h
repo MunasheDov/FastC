@@ -225,9 +225,12 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
         st->last_host_undo_cursor = f->v->undo_cursor;
     }
 
-    /* Sync initial persisted sort/columns/loop/shuffle/volume once after first scan. */
-    if (st->last_scan_rev == 0 && f->v->scan_revision > 0) {
-        st->last_scan_rev = (i32)f->v->scan_revision;
+    /* Sync initial persisted sort/columns/loop/shuffle/volume once Host attaches app config,
+     * so standalone Frame 1 renders with saved prefs immediately (zero flash/jump). */
+    b32 prefs_ready = (f->v->music_dir[0] != '\0' || f->v->scan_revision > 0u) ? 1 : 0;
+    if (!st->prefs_synced && prefs_ready) {
+        st->prefs_synced = 1;
+        if (f->v->scan_revision > 0u) st->last_scan_rev = (i32)f->v->scan_revision;
         st->sort_col = (i32)f->v->sort_col;
         st->sort_desc = f->v->sort_desc ? 1 : 0;
         st->col_mask = f->v->col_mask & MEDIA_COL_ALL_BITS;
@@ -271,12 +274,20 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
             st->last_lang_idx = lid;
             st->lang_synced = 1;
         }
-        if (st->media_undo_cursor == 0) {
+        if (st->media_undo_cursor == 0 && (f->v->scan_revision > 0u || f->v->undo_cursor > 0)) {
             st->media_undo_cursor = f->v->undo_cursor;
             st->synced_undo_cursor = f->v->undo_cursor;
             st->last_host_undo_cursor = f->v->undo_cursor;
         }
-    } else if (st->last_scan_rev != 0) {
+    } else if (st->prefs_synced) {
+        if (st->last_scan_rev == 0 && f->v->scan_revision > 0u) {
+            st->last_scan_rev = (i32)f->v->scan_revision;
+            if (st->media_undo_cursor == 0) {
+                st->media_undo_cursor = f->v->undo_cursor;
+                st->synced_undo_cursor = f->v->undo_cursor;
+                st->last_host_undo_cursor = f->v->undo_cursor;
+            }
+        }
         if ((i32)f->v->sort_col != st->sort_col || (f->v->sort_desc ? 1 : 0) != st->sort_desc) {
             if (f->m->set_sort) f->m->set_sort((u32)st->sort_col, st->sort_desc);
         }
@@ -381,8 +392,9 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
     f->my = app->input.mouse_y;
 
     /* Compute split & list viewport geometry up front so keymap list-nav has exact page sizes. */
+    b32 missing_ready = (f->v->scan_revision > 0u) ? 1 : 0;
     f->show_notice = (f->v->audio_output == MEDIA_AUDIO_UNAVAILABLE ||
-                       f->v->missing_tracks > 0u || f->v->playlist_missing > 0u ||
+                       (missing_ready && (f->v->missing_tracks > 0u || f->v->playlist_missing > 0u)) ||
                        (f->v->error_text[0] && f->v->total_tracks > 0u)) ? 1 : 0;
     f->notice_bar_h = f->show_notice ? Max(26, f->ctrl_h + 2) : 0;
     f->main_y = f->view_y;
@@ -425,7 +437,7 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
     i32 w_per_lib_row = (f->v->has_external_tracks ? 5 : 4) + 2 * budget_cols;
     i32 w_per_pl_row = 6;
     i32 w_per_pair = Max(1, w_per_lib_row + w_per_pl_row);
-    i32 max_vis_budget = Min((i32)MEDIA_WINDOW_ROWS, Max(1, (1500 / w_per_pair) - 2));
+    i32 max_vis_budget = Min((i32)MEDIA_WINDOW_ROWS, Max(1, (3800 / w_per_pair) - 2));
     f->lib_vis = Clamp(1, f->lib_list_h / f->list_row_h, max_vis_budget);
     f->lib_content_px = (f32)((i32)f->v->filtered_tracks * f->list_row_h);
     f->lib_max_px = Max(0.0f, f->lib_content_px - (f32)f->lib_list_h);
@@ -584,11 +596,16 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
                        f->my >= (f32)f->pl_list_y && f->my < (f32)(f->pl_list_y + f->pl_list_h)) {
                 /* Clean single-click on a Playlist row plays immediately (undoable with split shift). */
                 b32 pl_missing = 0;
+                b32 pl_unbound = 0;
                 if ((u32)st->pl_drag_from >= f->v->pl_offset &&
                     (u32)st->pl_drag_from < f->v->pl_offset + f->v->pl_count) {
-                    pl_missing = f->v->pl_rows[(u32)st->pl_drag_from - f->v->pl_offset].missing ? 1 : 0;
+                    const MediaRow *pr = &f->v->pl_rows[(u32)st->pl_drag_from - f->v->pl_offset];
+                    pl_missing = pr->missing ? 1 : 0;
+                    pl_unbound = (pr->track_id == 0xFFFFFFFFu && f->v->scan_revision == 0u) ? 1 : 0;
                 }
-                if (pl_missing) {
+                if (pl_unbound) {
+                    /* Ignore clicks on unbound pre-scan playlist rows. */
+                } else if (pl_missing) {
                     if (f->m->play_playlist_row) f->m->play_playlist_row((u32)st->pl_drag_from);
                     f->media_cmd_sent = 1;
                 } else {

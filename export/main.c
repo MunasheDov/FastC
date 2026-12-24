@@ -169,6 +169,16 @@ extern void app_shutdown(void *state);
 
 static volatile i32 g_running = 1;
 static const char *g_app_dir = "apps/demo";
+static const char *g_export_app_name = "fastc-app";
+
+static void export_pre_restart(void) {
+    if (g_rt.headless) return;
+    WindowGeometry geom;
+    MemoryZero(&geom, sizeof(geom));
+    if (backend_get_window_geometry(&geom)) {
+        host_window_state_save_for(g_export_app_name, &geom);
+    }
+}
 
 typedef struct {
     void       *state;
@@ -277,6 +287,7 @@ int main(int argc, char **argv) {
     int backend_ready = 0;
     const FastCAppMeta *meta = &g_fastc_app_meta;
     const char *app_name = (meta->app_name && meta->app_name[0]) ? meta->app_name : "fastc-app";
+    g_export_app_name = app_name;
     const char *app_version = (meta->app_version && meta->app_version[0]) ? meta->app_version : "0.1.0";
     int media_ready = 0;
 #ifndef _WIN32
@@ -512,6 +523,7 @@ int main(int argc, char **argv) {
         if (meta->updater_init(&ucfg)) {
             updater_ready = 1;
             if (!headless && meta->updater_set_wake_fn) meta->updater_set_wake_fn(backend_wake);
+            if (!headless && meta->updater_set_pre_restart_fn) meta->updater_set_pre_restart_fn(export_pre_restart);
             host.updater = meta->updater_api();
         }
     }
@@ -747,6 +759,7 @@ int main(int argc, char **argv) {
 cleanup:
     backend_set_live_repaint(NULL, NULL);
     if (updater_ready && meta->updater_set_wake_fn) meta->updater_set_wake_fn(NULL);
+    if (updater_ready && meta->updater_set_pre_restart_fn) meta->updater_set_pre_restart_fn(NULL);
     if (media_ready && meta->media_set_wake_fn) meta->media_set_wake_fn(NULL);
     forwarded_pending_clear(&forwarded_pending);
     if (instance_srv) {

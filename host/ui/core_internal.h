@@ -6,7 +6,7 @@
 #include "fastc.h"
 #include "os.h"
 
-#define UI_MAX_WIDGETS 2048
+#define UI_MAX_WIDGETS 4096
 #define UI_MAX_SCOPES 64
 #define UI_TEXT_BYTES (256 * 1024)
 #define UI_OVERLAY_CHUNK 2048

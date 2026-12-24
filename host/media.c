@@ -74,14 +74,17 @@ void media_publish_view_locked(void) {
     v->missing_tracks = lib_missing;
     v->has_external_tracks = any_ext;
 
-    /* Compute total playlist effective (cropped) runtime & missing count. */
+    /* Compute total playlist effective (cropped) runtime & missing count.
+     * Before the first library scan completes (scan_revision == 0), unbound
+     * playlist entries are still loading and must not flash as missing. */
+    b32 initial_scan_pending = (v->scan_revision == 0u) ? 1 : 0;
     f64 pl_total = 0.0;
     u32 pl_missing = 0;
     for (u32 i = 0; i < g_media.playlist_count; ++i) {
         i32 tid = g_media.playlist[i].track_id;
         if (tid >= 0 && (u32)tid < g_media.track_count && !g_media.tracks[tid].missing) {
             pl_total += (f64)media_effective_track_duration_locked((u32)tid, NULL, NULL, NULL, NULL);
-        } else {
+        } else if (!initial_scan_pending) {
             pl_missing++;
         }
     }
@@ -185,7 +188,7 @@ void media_publish_view_locked(void) {
             media_effective_track_duration_locked((u32)pe->track_id, &r->crop_start_sec, &r->crop_end_sec, &r->has_crop, NULL);
         } else {
             r->track_id = 0xFFFFFFFFu;
-            r->missing = 1u;
+            r->missing = initial_scan_pending ? 0u : 1u;
             const char *bn = (pe->relpath && pe->relpath[0]) ? media_basename(pe->relpath) : "(missing)";
             s8_copy_z(s8_from_cstr(bn[0] ? bn : "(missing)"), r->name, sizeof(r->name));
         }
@@ -235,6 +238,7 @@ void media_set_app_name(const char *app_name) {
         }
         if (!started_dir) {
             os_mutex_lock(g_media.mu);
+            if (g_media.view && g_media.view->scan_revision == 0u) g_media.view->scan_revision = 1u;
             b32 sf_healed = 0;
             media_sf_discover_and_heal_locked(&sf_healed);
             media_publish_view_locked();

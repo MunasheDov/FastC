@@ -785,7 +785,7 @@ static i32 wasapi_dev_write(WasapiDev *w, const f32 *samples, i32 frames, int al
 
     i32 consumed = 0;
     int guard = 0;
-    u32 zero_waits = 0u;
+    u64 full_since_ns = 0ull;
     int dev_lost = 0;
     while (consumed < frames && guard++ < 512) {
         UINT32 pad = 0;
@@ -797,7 +797,10 @@ static i32 wasapi_dev_write(WasapiDev *w, const f32 *samples, i32 frames, int al
         u32 avail = (w->buf_frames > pad) ? (w->buf_frames - pad) : 0u;
         if (avail == 0u) {
             if (!allow_wait) break;
-            if (++zero_waits >= 20u) {
+            u64 now_wait = os_now_ns();
+            if (full_since_ns == 0ull) {
+                full_since_ns = now_wait;
+            } else if (now_wait > full_since_ns && now_wait - full_since_ns >= 1500000000ull) {
                 dev_lost = 1;
                 break;
             }
@@ -805,7 +808,7 @@ static i32 wasapi_dev_write(WasapiDev *w, const f32 *samples, i32 frames, int al
             else Sleep(8);
             continue;
         }
-        zero_waits = 0u;
+        full_since_ns = 0ull;
         i32 src_rem = frames - consumed;
         u32 want = 0;
         if (fast_f32) {
@@ -1337,9 +1340,10 @@ i32 audio_stream_write(AudioStream *s, const f32 *samples, i32 frames) {
 #elif defined(AUDIO_BACKEND_WASAPI)
     return wasapi_dev_write(&s->wasapi, samples, frames, 1,
                             &s->last_reopen_ns, 0, &s->pace_next_ns, 1600000);
-#endif
+#else
     audio_pace_realtime(&s->pace_next_ns, frames);
     return -1;
+#endif
 }
 
 void audio_stream_close(AudioStream *s) {
