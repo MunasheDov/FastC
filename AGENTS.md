@@ -10,7 +10,7 @@
 - **Style rules:** `bin/style_check` (also `make lint` / `gate:style`, and automatically in builds) reports `path:line` violations against a zero baseline. Use project short types (`u8..u64`, `i8..i64`, `f32`/`f64`, `b32`, `usize`, `isize`, `uptr`) — no `size_t`/`uint32_t`/`long`; put a space after commas; one statement per line; keep libc/POSIX/X11/OS dependencies in the platform layer files listed in [docs/AGENTS.md](docs/AGENTS.md).
 - **Repetition advisory:** `make check` and `make test-all` run `bin/repetition check . --base "$BASE"` (default `HEAD`; `make repetition` runs only this step). Warnings identify new repeated token runs in changed/new C/H files. Review shared rules or data tables, or explain intentional independence rather than extracting helpers just to lower a score. `bin/repetition scan .` refreshes ManagerC's Repetition lens.
 - No recursion. Bound non-event loops statically; cap input-driven work and ensure forward progress. Keep `AppState` pointer-free POD, widget pointers frame-local, and manual edits undoable. Never assume setup runs on reload.
-- Release only on an explicit release bump/publish request: follow [releases](README.md#releases). Ordinary pushes do not publish.
+- Release only on an explicit release bump/publish request: follow [releases](README.md#releases) and verify publication with `scripts/release_status.sh --app <app> --wait`. Ordinary pushes do not publish.
 
 ## Route by task
 

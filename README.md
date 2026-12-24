@@ -102,7 +102,13 @@ description = Fast, zero-dependency desktop audio player
 
 Ordinary pushes do not run CI. Only on an explicit release request, bump Music Player's manifest version, commit, run `make test-all`, push main, then push the matching unused `musicplayer-v<version>` tag at that commit. **That tag publishes.** Actions → Music Player release → Run workflow is an unsigned packaging rehearsal only.
 
-The [release job](.github/workflows/release.yml) needs the original `FC_UPDATE_SIGNING_KEY` secret, optional `FC_UPDATE_PRIMARY_URL`, and writable Actions contents permission. It verifies the previous signed channel and patch bases, builds single-executable Linux (glibc 2.17 ceiling) and Windows archives, and updates `musicplayer-latest`. Check both downloads, manifest sequence and delta entries after publication. Never replace the signing key to unblock a release.
+The [release job](.github/workflows/release.yml) needs the original `FC_UPDATE_SIGNING_KEY` secret, optional `FC_UPDATE_PRIMARY_URL`, and writable Actions contents permission. It verifies the previous signed channel and patch bases, builds single-executable Linux (glibc 2.17 ceiling) and Windows archives, and updates `musicplayer-latest`. After pushing the tag, run the zero-auth status watcher & post-publish verifier to confirm workflow completion, downloads, manifest sequence, and delta entries:
+
+```sh
+scripts/release_status.sh --app musicplayer --wait
+```
+
+(Uses GitHub's public REST API without requiring `gh auth login`; automatically uses `GH_TOKEN` or `gh auth token` when available.) Never replace the signing key to unblock a release.
 
 Local build and packaging rehearsal (no publication):
 
