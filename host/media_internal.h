@@ -241,6 +241,7 @@ typedef struct {
     char           app_name[64];
 
     OsAsyncWorker *scanner;
+    OsAsyncWorker *verifier;
     OsAsyncWorker *analyzer;
     OsAsyncWorker *picker_worker;
     OsMutex       *mu;
@@ -248,8 +249,10 @@ typedef struct {
     OsThread      *play_thread;
     volatile i32   stopping;
     volatile u32   scan_gen;
+    volatile u32   queued_scan_gen;
     volatile u32   analyze_gen;
     volatile i32   verify_inflight;
+    u32            tracks_layout_gen;
     u64            last_verify_ns;
     i64            music_dir_mtime;
     i64            music_dir_mtime_nsec;
@@ -320,6 +323,7 @@ typedef struct {
     b32            group_removed_was_paused;
     b32            eof_advanced;
     int            state_loaded;
+    b32            state_load_failed;
 
     /* Sort/filter/viewport & persisted column state. */
     u32            sort_col;
@@ -343,8 +347,11 @@ typedef struct {
     f32            volume;
     f32            font_px;
     i32            theme_id;
+    b32            theme_explicit;
     char           lang_code[16];
     b32            lang_explicit;
+    volatile i32   ui_minimized;
+    void         (*wake_fn)(void);
     b32            normalize;
     b32            autoplay_on_launch;
     b32            show_seek_btns;
@@ -383,13 +390,27 @@ typedef struct {
 extern MediaRuntime g_media;
 
 /* ---- host/media.c ---- */
+void media_bump_view_rev_ex(b32 allow_wake_minimized);
 void media_bump_view_rev(void);
+i32  media_default_theme_id(void);
 void media_queue_pause_locked(b32 paused);
 void media_audio_failed_locked(const char *stage);
 
 static inline b32 media_audio_ready_locked(void) {
     u32 output = g_media.view->audio_output;
     return output == MEDIA_AUDIO_REAL || output == MEDIA_AUDIO_HEADLESS;
+}
+
+static inline b32 media_f32_finite(f32 x) {
+    u32 bits = 0u;
+    MemoryCopy(&bits, &x, sizeof(bits));
+    return (bits & 0x7F800000u) != 0x7F800000u ? 1 : 0;
+}
+
+static inline b32 media_f64_finite(f64 x) {
+    u64 bits = 0ULL;
+    MemoryCopy(&bits, &x, sizeof(bits));
+    return (bits & 0x7FF0000000000000ULL) != 0x7FF0000000000000ULL ? 1 : 0;
 }
 void media_publish_view_locked(void);
 void media_set_toast_locked(u32 kind, const char *text, const char *badge,
@@ -467,6 +488,10 @@ void media_push_playlist_entry_locked(const char *relpath, u64 hash, i32 tid);
 void media_upsert_crop_entry_locked(const char *relpath, u64 hash, f32 cs, f32 ce, u8 cleared);
 b32  media_playlist_has_track_locked(i32 tid, const char *rel);
 
+void media_out_escaped_s8(OutBuf *out, s8 s);
+void media_out_escaped_cstr(OutBuf *out, const char *s);
+usize media_unescape_s8(s8 src, char *dst, usize cap);
+void media_sanitize_lang(const char *code, char out[16]);
 void media_persist_state_locked(void);
 void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap);
 void media_stamp_live_playback_on_current_snap_locked(void);
@@ -485,6 +510,7 @@ void media_meta_cache_save_text(const char *app_name, const char *data, usize le
 
 /* ---- host/media_scan.c ---- */
 void media_scan_job(const void *raw_req, void *user_ctx);
+void media_verify_job(const void *raw_req, void *user_ctx);
 void media_set_dir_internal(const char *dir_path, b32 record_undo);
 
 /* ---- host/media_playback.c ---- */

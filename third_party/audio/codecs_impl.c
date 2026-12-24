@@ -212,6 +212,14 @@ static drflac_bool32 codec_flac_tell(void *ud, drflac_int64 *cur) {
     return DRFLAC_TRUE;
 }
 
+static b32 codec_rate_valid(u32 sr) {
+    return sr >= 1u && sr <= 768000u;
+}
+
+static f32 codec_sanitize_f32(f32 s) {
+    return (s >= -1e6f && s <= 1e6f) ? s : 0.0f;
+}
+
 static int codec_wav_init(FcWav *w, const char *path, FILE **out_fp) {
     if (out_fp) *out_fp = NULL;
     FILE *fp = codec_fopen_rb(path);
@@ -219,6 +227,13 @@ static int codec_wav_init(FcWav *w, const char *path, FILE **out_fp) {
     if (!fc_wav_init(w, codec_fp_read, codec_wav_seek, fp)) {
         fclose(fp);
         return 0;
+    }
+    if (codec_fp_seek_impl(fp, 0, 2)) {
+        i64 fsz = 0;
+        if (codec_fp_tell_impl(fp, &fsz) && fsz >= 0) {
+            fc_wav_clamp_file_size(w, (u64)fsz);
+        }
+        (void)fc_wav_seek_abs(w, w->data_offset);
     }
     if (out_fp) *out_fp = fp;
     return 1;
@@ -285,6 +300,10 @@ b32 media_codec_probe(const char *path, u8 fmt, f32 *out_duration_sec, u32 *out_
         FILE *fp = NULL;
         if (!codec_wav_init(&w, path, &fp)) return 0;
         u32 rate = w.sample_rate > 0 ? w.sample_rate : 48000u;
+        if (!codec_rate_valid(rate)) {
+            if (fp) fclose(fp);
+            return 0;
+        }
         f32 dur = (f32)((f64)w.total_pcm_frames / (f64)rate);
         if (fp) fclose(fp);
         if (out_duration_sec) *out_duration_sec = dur;
@@ -461,7 +480,7 @@ static int parse_mp3_hdr(const u8 *b, Mp3FrameHdr *out) {
     return 1;
 }
 
-static int probe_wav_buf(const u8 *buf, usize got, f32 *out_dur, u32 *out_rate) {
+static int probe_wav_buf(const u8 *buf, usize got, u64 file_size, f32 *out_dur, u32 *out_rate) {
     if (got < 44u || memcmp(buf, "RIFF", 4) != 0 || memcmp(buf + 8, "WAVE", 4) != 0) return 0;
     u16 fmt_tag = 0;
     u16 block_align = 0;
@@ -492,8 +511,13 @@ static int probe_wav_buf(const u8 *buf, usize got, f32 *out_dur, u32 *out_rate) 
                 have_fmt = 1;
             }
         } else if (memcmp(cid, "data", 4) == 0) {
-            if (have_fmt && (fmt_tag == 1u || fmt_tag == 3u) && rate > 0u && block_align > 0u) {
-                *out_dur = (f32)((f64)csz / ((f64)block_align * (f64)rate));
+            if (have_fmt && (fmt_tag == 1u || fmt_tag == 3u) && codec_rate_valid(rate) && block_align > 0u) {
+                u64 data_bytes = (u64)csz;
+                if (file_size > 0u) {
+                    u64 avail = (file_size > (u64)off) ? (file_size - (u64)off) : 0u;
+                    if (data_bytes > avail) data_bytes = avail;
+                }
+                *out_dur = (f32)((f64)data_bytes / ((f64)block_align * (f64)rate));
                 *out_rate = rate;
                 return 1;
             }
@@ -515,7 +539,7 @@ static int probe_flac_buf(const u8 *buf, usize got, f32 *out_dur, u32 *out_rate)
     u64 total = (((u64)(buf[21] & 0x0Fu)) << 32) |
                 ((u64)buf[22] << 24) | ((u64)buf[23] << 16) |
                 ((u64)buf[24] << 8)  | (u64)buf[25];
-    if (rate == 0u || total == 0u) return 0;
+    if (!codec_rate_valid(rate) || total == 0u) return 0;
     *out_dur = (f32)((f64)total / (f64)rate);
     *out_rate = rate;
     return 1;
@@ -1075,7 +1099,7 @@ static void parse_vorbis_comments(const u8 *data, usize len, MediaCodecTags *out
 
 static int tag_read_span(FILE *fp, const u8 *buf, usize got, u64 off, u8 *dst, usize n) {
     if (n == 0u) return 1;
-    if (off + (u64)n <= (u64)got) {
+    if (off <= (u64)got && (u64)n <= (u64)got - off) {
         memcpy(dst, buf + (usize)off, n);
         return 1;
     }
@@ -1134,12 +1158,31 @@ static void parse_id3v2_frames(FILE *fp, const u8 *buf, usize got, u64 tag_start
         pos += fhdr_len;
         if (fsz == 0u || (u64)fsz > tag_end - pos) break;
 
+        u64 pay_off = pos;
+        u32 pay_sz = fsz;
+        if (ver == 4u) {
+            /* Skip compressed (0x08) or encrypted (0x04) frames cleanly. */
+            if (fh[9] & (0x08u | 0x04u)) {
+                pos += (u64)fsz;
+                continue;
+            }
+            /* Skip 4-byte syncsafe Data Length Indicator (0x01) if present. */
+            if (fh[9] & 0x01u) {
+                if (pay_sz < 4u) {
+                    pos += (u64)fsz;
+                    continue;
+                }
+                pay_off += 4u;
+                pay_sz -= 4u;
+            }
+        }
+
         /* Skip binary frames (APIC/PIC/PRIV/GEOB/UFID/USLT/SYLT/etc.) without reading them! */
         int is_text = (fid[0] == 'T');
         int is_comm = (strcmp(fid, "COMM") == 0 || strcmp(fid, "COM") == 0);
-        if ((is_text || is_comm) && fsz > 1u) {
-            usize to_read = (fsz < sizeof(fbuf)) ? (usize)fsz : (sizeof(fbuf) - 1u);
-            if (tag_read_span(fp, buf, got, pos, fbuf, to_read)) {
+        if ((is_text || is_comm) && pay_sz > 1u) {
+            usize to_read = (pay_sz < sizeof(fbuf)) ? (usize)pay_sz : (sizeof(fbuf) - 1u);
+            if (tag_read_span(fp, buf, got, pay_off, fbuf, to_read)) {
                 u8 enc = fbuf[0];
                 if (enc <= 3u) {
                     if (strcmp(fid, "TXXX") == 0 || strcmp(fid, "TXX") == 0) {
@@ -1265,7 +1308,7 @@ static void extract_flac_tags(FILE *fp, const u8 *buf, usize got, u64 file_size,
         u8 btype = bh[0] & 0x7Fu;
         u32 blen = ((u32)bh[1] << 16) | ((u32)bh[2] << 8) | (u32)bh[3];
         pos += 4u;
-        if (file_size > 0u && (u64)blen > file_size - pos) break;
+        if (file_size > 0u && (pos > file_size || (u64)blen > file_size - pos)) break;
         if (btype == 4u && blen >= 8u) {
             if (pos + (u64)blen <= (u64)got) {
                 parse_vorbis_comments(buf + (usize)pos, (usize)blen, out);
@@ -1476,7 +1519,7 @@ b32 media_codec_probe_fast(const char *path, u8 fmt, u64 file_size,
         dur = (f32)((f64)(file_size / bpf) / (f64)rate);
         fast_ok = 1;
     } else if (eff_fmt == CODEC_FMT_WAV) {
-        fast_ok = probe_wav_buf(scratch_64k, got, &dur, &rate);
+        fast_ok = probe_wav_buf(scratch_64k, got, file_size, &dur, &rate);
     } else if (eff_fmt == CODEC_FMT_FLAC) {
         fast_ok = probe_flac_buf(scratch_64k, got, &dur, &rate);
     } else if (eff_fmt == CODEC_FMT_MP3) {
@@ -1509,35 +1552,38 @@ MediaDecoder *media_codec_open_ex(const char *path, u8 fmt, const char *soundfon
 
     if (fmt == CODEC_FMT_WAV) {
         if (!codec_wav_init(&d->wav, path, &d->owned_fp)) { free(d); return NULL; }
-        if (d->wav.channels == 0u || d->wav.channels > FC_WAV_MAX_CHANNELS) {
+        u32 sr = d->wav.sample_rate > 0 ? d->wav.sample_rate : 48000u;
+        if (d->wav.channels == 0u || d->wav.channels > FC_WAV_MAX_CHANNELS || !codec_rate_valid(sr)) {
             if (d->owned_fp) fclose(d->owned_fp);
             free(d);
             return NULL;
         }
-        d->src_rate = d->wav.sample_rate > 0 ? d->wav.sample_rate : 48000u;
+        d->src_rate = sr;
         d->src_channels = d->wav.channels;
         d->total_src_frames = d->wav.total_pcm_frames;
     } else if (fmt == CODEC_FMT_FLAC) {
         d->flac = codec_flac_open(path, &d->owned_fp);
         if (!d->flac) { free(d); return NULL; }
-        if (d->flac->channels == 0u || d->flac->channels > 64u) {
+        u32 sr = d->flac->sampleRate > 0 ? d->flac->sampleRate : 48000u;
+        if (d->flac->channels == 0u || d->flac->channels > 64u || !codec_rate_valid(sr)) {
             drflac_close(d->flac);
             if (d->owned_fp) fclose(d->owned_fp);
             free(d);
             return NULL;
         }
-        d->src_rate = d->flac->sampleRate > 0 ? d->flac->sampleRate : 48000u;
+        d->src_rate = sr;
         d->src_channels = d->flac->channels;
         d->total_src_frames = d->flac->totalPCMFrameCount;
     } else if (fmt == CODEC_FMT_MP3) {
         if (!codec_mp3_init(&d->mp3, path, &d->owned_fp)) { free(d); return NULL; }
-        if (d->mp3.channels == 0u || d->mp3.channels > 64u) {
+        u32 sr = d->mp3.sampleRate > 0 ? d->mp3.sampleRate : 44100u;
+        if (d->mp3.channels == 0u || d->mp3.channels > 64u || !codec_rate_valid(sr)) {
             drmp3_uninit(&d->mp3);
             if (d->owned_fp) fclose(d->owned_fp);
             free(d);
             return NULL;
         }
-        d->src_rate = d->mp3.sampleRate > 0 ? d->mp3.sampleRate : 44100u;
+        d->src_rate = sr;
         d->src_channels = d->mp3.channels;
         d->total_src_frames = drmp3_get_pcm_frame_count(&d->mp3);
     } else if (fmt == CODEC_FMT_OGG) {
@@ -1567,12 +1613,13 @@ MediaDecoder *media_codec_open_ex(const char *path, u8 fmt, const char *soundfon
         d->ogg = codec_ogg_open(path, &err);
         if (!d->ogg) { free(d); return NULL; }
         stb_vorbis_info info = stb_vorbis_get_info(d->ogg);
-        if (info.channels <= 0 || info.channels > 64) {
+        u32 sr = info.sample_rate > 0 ? info.sample_rate : 44100u;
+        if (info.channels <= 0 || info.channels > 64 || !codec_rate_valid(sr)) {
             stb_vorbis_close(d->ogg);
             free(d);
             return NULL;
         }
-        d->src_rate = info.sample_rate > 0 ? info.sample_rate : 44100u;
+        d->src_rate = sr;
         d->src_channels = (u32)info.channels;
         d->total_src_frames = (u64)stb_vorbis_stream_length_in_samples(d->ogg);
     } else if (fmt == CODEC_FMT_OPUS || fmt == CODEC_FMT_MP4 || fmt == CODEC_FMT_WEBM) {
@@ -1652,13 +1699,19 @@ static i32 decode_raw_stereo(MediaDecoder *d, f32 *dst, i32 max_frames) {
     if (d->fmt == CODEC_FMT_MIDI && d->midi) {
         i32 got = midi_decoder_read_48k_stereo(d->midi, dst, max_frames);
         if (got <= 0) d->eof = 1;
-        else d->cur_src_frame += (u64)got;
+        else {
+            for (i32 i = 0; i < got * 2; ++i) dst[i] = codec_sanitize_f32(dst[i]);
+            d->cur_src_frame += (u64)got;
+        }
         return got;
     }
     if ((d->fmt == CODEC_FMT_OPUS || d->fmt == CODEC_FMT_MP4 || d->fmt == CODEC_FMT_WEBM) && d->cont) {
         i32 got = container_decoder_read_48k_stereo(d->cont, dst, max_frames);
         if (got <= 0) d->eof = 1;
-        else d->cur_src_frame += (u64)got;
+        else {
+            for (i32 i = 0; i < got * 2; ++i) dst[i] = codec_sanitize_f32(dst[i]);
+            d->cur_src_frame += (u64)got;
+        }
         return got;
     }
     i32 got = 0;
@@ -1673,6 +1726,7 @@ static i32 decode_raw_stereo(MediaDecoder *d, f32 *dst, i32 max_frames) {
     } else if (d->fmt == CODEC_FMT_PCM && d->pcm_fp) {
         if (d->pcm_is_f32) {
             got = (i32)fread(dst, 8, (size_t)max_frames, d->pcm_fp);
+            for (i32 i = 0; i < got * 2; ++i) dst[i] = codec_sanitize_f32(dst[i]);
             d->cur_src_frame += (u64)got;
             if (got == 0) d->eof = 1;
             return got;
@@ -1695,11 +1749,14 @@ static i32 decode_raw_stereo(MediaDecoder *d, f32 *dst, i32 max_frames) {
     }
     if (src_ch == 1) {
         for (i32 i = 0; i < got; ++i) {
-            dst[i * 2 + 0] = tmp[i];
-            dst[i * 2 + 1] = tmp[i];
+            f32 s = codec_sanitize_f32(tmp[i]);
+            dst[i * 2 + 0] = s;
+            dst[i * 2 + 1] = s;
         }
     } else if (src_ch == 2) {
-        memcpy(dst, tmp, (size_t)got * 2u * sizeof(f32));
+        for (i32 i = 0; i < got * 2; ++i) {
+            dst[i] = codec_sanitize_f32(tmp[i]);
+        }
     } else {
         /* ITU-style surround downmix normalized so worst-case correlated signals never clip. */
         const f32 k = 0.70710678f;
@@ -1746,8 +1803,8 @@ static i32 decode_raw_stereo(MediaDecoder *d, f32 *dst, i32 max_frames) {
                 l += c + k * s[4] + k * s[6];
                 r += c + k * s[5] + k * s[7];
             }
-            l *= norm;
-            r *= norm;
+            l = codec_sanitize_f32(l * norm);
+            r = codec_sanitize_f32(r * norm);
             if (l > 1.0f) l = 1.0f;
             else if (l < -1.0f) l = -1.0f;
             if (r > 1.0f) r = 1.0f;
@@ -1762,7 +1819,7 @@ static i32 decode_raw_stereo(MediaDecoder *d, f32 *dst, i32 max_frames) {
 
 b32 media_codec_seek_sec(MediaDecoder *d, f32 pos_sec) {
     if (!d) return 0;
-    if (pos_sec < 0.0f) pos_sec = 0.0f;
+    if (!isfinite(pos_sec) || pos_sec < 0.0f) pos_sec = 0.0f;
     if (d->duration_sec > 0.0f && pos_sec > d->duration_sec) pos_sec = d->duration_sec;
     if (d->fmt == CODEC_FMT_MIDI && d->midi) {
         b32 ok = midi_decoder_seek_sec(d->midi, pos_sec);
@@ -1896,14 +1953,14 @@ static f32 stereo_block_rms(const f32 *samples, i32 frames) {
     if (!samples || frames <= 0) return 0.0f;
     double sum = 0.0;
     for (i32 i = 0; i < frames * 2; ++i) {
-        double v = (double)samples[i];
+        double v = (double)codec_sanitize_f32(samples[i]);
         sum += v * v;
     }
     return (f32)sqrt(sum / (double)(frames * 2));
 }
 
 static u8 amp_to_u8_curved(f32 norm_amp) {
-    if (norm_amp <= 1e-5f) return 0u;
+    if (!isfinite(norm_amp) || norm_amp <= 1e-5f) return 0u;
     if (norm_amp >= 1.0f) return 255u;
     /* Punchy power curve (gamma 0.72) preserves dynamic crest contrast on mastered music
      * while keeping quiet intros/outros clearly legible (avoids flat dB-brick compression). */
@@ -1986,8 +2043,11 @@ b32 media_codec_analyze_ex2(const char *path, u8 fmt, const char *soundfont_path
     u32 sr = d->src_rate > 0u ? d->src_rate : (native_sr > 0u ? native_sr : 48000u);
 
     u64 total_est = d->total_src_frames;
-    if (total_est == 0u && dur > 0.0f) {
-        total_est = (u64)((f64)dur * (f64)sr);
+    if (total_est == 0u && isfinite(dur) && dur > 0.0f) {
+        f64 est_f = (f64)dur * (f64)sr;
+        if (isfinite(est_f) && est_f > 0.0 && est_f < 1e15) {
+            total_est = (u64)est_f;
+        }
     }
     f32 *bin_peak = NULL;
     f64 *bin_sq   = NULL;
@@ -2040,12 +2100,14 @@ b32 media_codec_analyze_ex2(const char *path, u8 fmt, const char *soundfont_path
         if (bin_peak && bin_sq && bin_low && bin_mid && bin_high && bin_n && total_est > 0u) {
             for (i32 i = 0; i < got; ++i) {
                 u64 fp = frame_pos + (u64)i;
-                i32 b = (i32)((fp * (u64)bin_count) / total_est);
-                if (b < 0) b = 0;
-                if (b >= bin_count) b = bin_count - 1;
+                u64 bu = (fp > 0xFFFFFFFFFFFFFFFFULL / (u64)bin_count)
+                    ? (u64)(bin_count - 1)
+                    : (fp * (u64)bin_count) / total_est;
+                if (bu >= (u64)bin_count) bu = (u64)(bin_count - 1);
+                i32 b = (i32)bu;
 
-                f32 sl = buf[i * 2 + 0];
-                f32 sr_s = buf[i * 2 + 1];
+                f32 sl = codec_sanitize_f32(buf[i * 2 + 0]);
+                f32 sr_s = codec_sanitize_f32(buf[i * 2 + 1]);
                 f32 mono = 0.5f * (sl + sr_s);
                 f32 absl = fabsf(sl);
                 f32 absr = fabsf(sr_s);
@@ -2059,12 +2121,23 @@ b32 media_codec_analyze_ex2(const char *path, u8 fmt, const char *soundfont_path
                 /* 3-band spectral energy decomposition (bass / mid / treble). */
                 lp_low += a_low * (mono - lp_low);
                 lp_mid += a_mid * (mono - lp_mid);
+                if (!isfinite(lp_low)) lp_low = 0.0f;
+                if (!isfinite(lp_mid)) lp_mid = 0.0f;
                 f32 band_lo = lp_low;
                 f32 band_md = lp_mid - lp_low;
                 f32 band_hi = mono - lp_mid;
                 bin_low[b]  += (f64)(band_lo * band_lo);
                 bin_mid[b]  += (f64)(band_md * band_md);
                 bin_high[b] += (f64)(band_hi * band_hi);
+            }
+        } else {
+            for (i32 i = 0; i < got; ++i) {
+                f32 sl = codec_sanitize_f32(buf[i * 2 + 0]);
+                f32 sr_s = codec_sanitize_f32(buf[i * 2 + 1]);
+                f32 absl = fabsf(sl);
+                f32 absr = fabsf(sr_s);
+                f32 pk = absl > absr ? absl : absr;
+                if (pk > global_peak) global_peak = pk;
             }
         }
         frame_pos += (u64)got;
@@ -2105,7 +2178,7 @@ b32 media_codec_analyze_ex2(const char *path, u8 fmt, const char *soundfont_path
                 f32 cent = (tot > 1e-9) ? (f32)((0.5 * me + 1.0 * he) / tot) : 0.5f;
                 /* Stretch typical music centroid range [0.16 .. 0.68] cleanly across [0 .. 255]. */
                 f32 mapped = (cent - 0.16f) / 0.52f;
-                if (mapped < 0.0f) mapped = 0.0f;
+                if (!isfinite(mapped) || mapped < 0.0f) mapped = 0.0f;
                 if (mapped > 1.0f) mapped = 1.0f;
                 out_freq[b] = (u8)(mapped * 255.0f + 0.5f);
             }

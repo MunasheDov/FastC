@@ -195,9 +195,82 @@ internal void mp_format_date(i64 unix_sec, char *out, usize cap) {
     cstr_fmt(out, cap, "%04lld-%02llu-%02llu", y, m, d);
 }
 
+internal b32 mp_f32_finite(f32 x) {
+    return (x == x) && (x > -1e30f && x < 1e30f);
+}
+
+internal b32 mp_f64_finite(f64 x) {
+    return (x == x) && (x > -1e30 && x < 1e30);
+}
+
+internal usize mp_copy_utf8_trunc_n(const char *src, usize src_len, char *dst, usize cap) {
+    if (!dst || cap == 0u) return 0u;
+    if (!src || src_len == 0u) {
+        dst[0] = '\0';
+        return 0u;
+    }
+    usize max_bytes = cap - 1u;
+    usize len = Min(src_len, max_bytes);
+    if (len < src_len) {
+        while (len > 0u && (((u8)src[len] & 0xC0u) == 0x80u)) {
+            len--;
+        }
+    }
+    if (len > 0u) MemoryCopy(dst, src, len);
+    dst[len] = '\0';
+    return len;
+}
+
+internal usize mp_copy_utf8_trunc(const char *src, char *dst, usize cap) {
+    if (!dst || cap == 0u) return 0u;
+    if (!src) {
+        dst[0] = '\0';
+        return 0u;
+    }
+    return mp_copy_utf8_trunc_n(src, (usize)cstr_len(src), dst, cap);
+}
+
+internal void mp_utf8_trim_tail(char *buf) {
+    if (!buf) return;
+    usize len = (usize)cstr_len(buf);
+    if (len == 0u) return;
+    usize i = len;
+    usize cont = 0u;
+    while (i > 0u && (((u8)buf[i - 1u] & 0xC0u) == 0x80u) && cont < 3u) {
+        i--;
+        cont++;
+    }
+    if (i == 0u) return;
+    u8 lead = (u8)buf[i - 1u];
+    usize expected = 0u;
+    if ((lead & 0xE0u) == 0xC0u) expected = 2u;
+    else if ((lead & 0xF0u) == 0xE0u) expected = 3u;
+    else if ((lead & 0xF8u) == 0xF0u) expected = 4u;
+    if (expected > 0u && (1u + cont) < expected) {
+        buf[i - 1u] = '\0';
+    }
+}
+
+internal void mp_dismiss_menus_and_previews(AppState *st) {
+    if (!st) return;
+    st->song_menu_open = 0;
+    st->song_menu_just_opened = 0;
+    st->col_menu_open = 0;
+    if (st->drag_mode == DRAG_COL_MENU_SB || st->drag_mode == DRAG_SONG_MENU_SB) {
+        st->drag_mode = DRAG_NONE;
+    }
+    st->theme_preview = st->theme_idx;
+    st->font_preview_idx = st->font_idx;
+    st->lang_preview_idx = st->lang_idx;
+    st->col_profile_preview = st->col_profile_idx;
+    st->sf_dd_preview = -1;
+    st->sf_def_preview = -1;
+}
+
 internal void mp_format_time_ex(f64 sec, b32 show_tenths, char *out, usize cap) {
     if (!out || cap == 0) return;
-    if (sec < 0.0) sec = 0.0;
+    if (!mp_f64_finite(sec) || sec < 0.0) sec = 0.0;
+    if (sec > 359999999.0) sec = 359999999.0;
     u64 total = show_tenths ? (u64)(sec * 10.0 + 0.5) / 10u : (u64)(sec + 0.5);
     u64 t = show_tenths ? (u64)(sec * 10.0 + 0.5) % 10u : 0u;
     u64 h = total / 3600u;

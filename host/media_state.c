@@ -439,6 +439,7 @@ void media_sync_track_flags_locked(void) {
 b32 media_path_is_abs(const char *p) {
     if (!p || !p[0]) return 0;
     if (p[0] == '/') return 1;
+    if (p[0] == '\\' && p[1] == '\\') return 1; /* UNC path */
     if (((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) &&
         p[1] == ':' && (p[2] == '/' || p[2] == '\\')) return 1;
     return 0;
@@ -455,7 +456,7 @@ b32 media_format_full_path(const char *root, const char *relpath, char *out, usi
     }
     if (!root || !root[0]) return 0;
     usize rlen = (usize)cstr_len(root);
-    if (root[rlen - 1] == '/') {
+    if (root[rlen - 1] == '/' || root[rlen - 1] == '\\') {
         return cstr_fmt(out, cap, "%s%s", root, relpath) < cap;
     }
     return cstr_fmt(out, cap, "%s/%s", root, relpath) < cap;
@@ -464,17 +465,26 @@ b32 media_format_full_path(const char *root, const char *relpath, char *out, usi
 b32 media_relpath_under_root(const char *root, const char *full, char *out_rel, usize out_cap) {
     if (!root || !root[0] || !full || !full[0] || !out_rel || out_cap == 0) return 0;
     usize rlen = (usize)cstr_len(root);
-    while (rlen > 1 && root[rlen - 1] == '/') rlen--;
-    if (rlen == 1 && root[0] == '/') {
-        if (full[0] != '/' || !full[1]) return 0;
+    while (rlen > 1 && (root[rlen - 1] == '/' || root[rlen - 1] == '\\')) {
+        if (rlen == 3 && root[1] == ':') break; /* preserve Windows drive root like C:/ */
+        rlen--;
+    }
+    if (rlen == 1 && (root[0] == '/' || root[0] == '\\')) {
+        if ((full[0] != '/' && full[0] != '\\') || !full[1]) return 0;
         s8_copy_z(s8_from_cstr(full + 1), out_rel, out_cap);
         return 1;
     }
     usize flen = (usize)cstr_len(full);
-    if (flen <= rlen + 1) return 0;
+    b32 root_has_sep = (rlen == 3 && root[1] == ':' && (root[2] == '/' || root[2] == '\\'));
+    usize cmp_len = rlen;
+    if (root_has_sep) {
+        if (flen <= rlen) return 0;
+    } else {
+        if (flen <= rlen + 1) return 0;
+        if (full[rlen] != '/' && full[rlen] != '\\') return 0;
+    }
 #ifdef _WIN32
-    if (full[rlen] != '/' && full[rlen] != '\\') return 0;
-    for (usize i = 0; i < rlen; ++i) {
+    for (usize i = 0; i < cmp_len; ++i) {
         u8 cr = (u8)root[i];
         u8 cf = (u8)full[i];
         if (cr == '\\') cr = '/';
@@ -482,12 +492,16 @@ b32 media_relpath_under_root(const char *root, const char *full, char *out_rel, 
         if (ascii_lower(cr) != ascii_lower(cf)) return 0;
     }
 #else
-    if (full[rlen] != '/') return 0;
-    for (usize i = 0; i < rlen; ++i) {
-        if (root[i] != full[i]) return 0;
+    for (usize i = 0; i < cmp_len; ++i) {
+        u8 cr = (u8)root[i];
+        u8 cf = (u8)full[i];
+        if (cr == '\\') cr = '/';
+        if (cf == '\\') cf = '/';
+        if (cr != cf) return 0;
     }
 #endif
-    s8_copy_z(s8_from_cstr(full + rlen + 1), out_rel, out_cap);
+    const char *rel_start = root_has_sep ? (full + rlen) : (full + rlen + 1);
+    s8_copy_z(s8_from_cstr(rel_start), out_rel, out_cap);
     return out_rel[0] != '\0';
 }
 
@@ -671,8 +685,12 @@ void media_rewrite_relpath_refs_locked(const char *old_rel, const char *new_rel,
 
 static b32 media_same_parent_dir(const char *a, const char *b) {
     if (!a || !b) return 0;
-    const char *sa = cstr_find_last_char(a, '/');
-    const char *sb = cstr_find_last_char(b, '/');
+    const char *sa1 = cstr_find_last_char(a, '/');
+    const char *sa2 = cstr_find_last_char(a, '\\');
+    const char *sa = (sa1 && sa2) ? (sa1 > sa2 ? sa1 : sa2) : (sa1 ? sa1 : sa2);
+    const char *sb1 = cstr_find_last_char(b, '/');
+    const char *sb2 = cstr_find_last_char(b, '\\');
+    const char *sb = (sb1 && sb2) ? (sb1 > sb2 ? sb1 : sb2) : (sb1 ? sb1 : sb2);
     usize la = sa ? (usize)(sa - a) : 0u;
     usize lb = sb ? (usize)(sb - b) : 0u;
     if (la != lb) return 0;
@@ -680,6 +698,8 @@ static b32 media_same_parent_dir(const char *a, const char *b) {
     for (usize i = 0; i < la; ++i) {
         u8 ca = (u8)a[i];
         u8 cb = (u8)b[i];
+        if (ca == '\\') ca = '/';
+        if (cb == '\\') cb = '/';
 #ifdef _WIN32
         if (ascii_lower(ca) != ascii_lower(cb)) return 0;
 #else
@@ -895,8 +915,13 @@ void media_ensure_track_hash_locked(u32 tid) {
     if (g_media.hash_ht && g_media.hash_ht_mask > 0u && t->content_hash != 0ULL) {
         u32 mask = g_media.hash_ht_mask;
         u32 slot = (u32)(t->content_hash ^ (t->content_hash >> 32)) & mask;
-        while (g_media.hash_ht[slot] >= 0) slot = (slot + 1u) & mask;
-        g_media.hash_ht[slot] = (i32)tid;
+        for (u32 probe = 0u; probe <= mask; ++probe) {
+            u32 idx = (slot + probe) & mask;
+            if (g_media.hash_ht[idx] < 0) {
+                g_media.hash_ht[idx] = (i32)tid;
+                break;
+            }
+        }
     }
 }
 
@@ -935,6 +960,7 @@ f32 media_effective_track_duration_locked(u32 tid, f32 *out_cs, f32 *out_ce,
     if (tid >= g_media.track_count) return 0.0f;
     const TrackItem *t = &g_media.tracks[tid];
     f32 dur = t->duration_sec;
+    if (!media_f32_finite(dur) || dur <= 0.0f) return 0.0f;
     const CropEntry *c = NULL;
     if (t->crop_idx >= 0 && (u32)t->crop_idx < g_media.crop_count) {
         c = &g_media.crops[t->crop_idx];
@@ -946,16 +972,15 @@ f32 media_effective_track_duration_locked(u32 tid, f32 *out_cs, f32 *out_ce,
     b32 is_auto = 0;
     if (c) {
         if (c->cleared) return dur;
-        raw_cs = c->crop_start_sec;
-        raw_ce = c->crop_end_sec;
+        raw_cs = media_f32_finite(c->crop_start_sec) ? c->crop_start_sec : 0.0f;
+        raw_ce = media_f32_finite(c->crop_end_sec) ? c->crop_end_sec : 0.0f;
     } else {
-        raw_cs = t->auto_crop_start;
-        raw_ce = t->auto_crop_end;
+        raw_cs = media_f32_finite(t->auto_crop_start) ? t->auto_crop_start : 0.0f;
+        raw_ce = media_f32_finite(t->auto_crop_end) ? t->auto_crop_end : 0.0f;
         is_auto = 1;
     }
     f32 cs = clamp_f32(0.0f, raw_cs, Max(0.0f, dur - 0.05f));
-    f32 ce = (raw_ce > cs + 0.05f && (dur <= 0.0f || raw_ce < dur - 0.01f))
-        ? raw_ce : 0.0f;
+    f32 ce = (raw_ce > cs + 0.05f && raw_ce < dur - 0.01f) ? raw_ce : 0.0f;
     u8 cropped = (cs > 0.01f || ce > 0.0f) ? 1u : 0u;
     if (out_cs) *out_cs = cs;
     if (out_ce) *out_ce = ce;
@@ -1080,8 +1105,9 @@ i32 media_cstr_fuzzy_score(const char *hay, const char *needle) {
         }
     }
 
-    /* 2. Fuzzy subsequence scan (prefer word starts, camelCase, and tight spans). */
+    /* 2. Fuzzy subsequence scan (prefer word starts, camelCase, and tight spans; capped to avoid O(H^2)). */
     i32 best_score = -1;
+    u32 attempts = 0u;
     for (usize start = 0; start < hlen; ++start) {
         if (ascii_lower((u8)hay[start]) != ascii_lower((u8)needle[0])) continue;
         if (start > 0u && !media_is_word_sep((u8)hay[start - 1u]) &&
@@ -1089,6 +1115,7 @@ i32 media_cstr_fuzzy_score(const char *hay, const char *needle) {
             best_score >= 0) {
             continue;
         }
+        if (++attempts > 64u) break;
         usize hi = start;
         usize ni = 0u;
         usize prev = start;
@@ -1435,8 +1462,83 @@ void media_rebuild_shuffle_bag_locked(u32 source, i32 ref_idx, b32 anchor_first)
     g_media.shuffle_pos = 0;
 }
 
+/* ---- TSV/INI Escaping Helpers (preserve UTF-8; escape \, \t, \n, \r) ---- */
+void media_out_escaped_s8(OutBuf *out, s8 s) {
+    if (!out || out->oom || s.len <= 0 || !s.data) return;
+    isize run = 0;
+    for (isize i = 0; i < s.len; ++i) {
+        u8 ch = s.data[i];
+        const char *esc = NULL;
+        if (ch == '\\') esc = "\\\\";
+        else if (ch == '\t') esc = "\\t";
+        else if (ch == '\n') esc = "\\n";
+        else if (ch == '\r') esc = "\\r";
+        if (esc) {
+            if (i > run) out_bytes(out, (const char *)(s.data + run), (usize)(i - run));
+            out_bytes(out, esc, 2u);
+            run = i + 1;
+        }
+    }
+    if (s.len > run) out_bytes(out, (const char *)(s.data + run), (usize)(s.len - run));
+}
+
+void media_out_escaped_cstr(OutBuf *out, const char *s) {
+    if (!s || !s[0]) return;
+    media_out_escaped_s8(out, s8_from_cstr(s));
+}
+
+usize media_unescape_s8(s8 src, char *dst, usize cap) {
+    if (!dst || cap == 0u) return 0u;
+    usize w = 0u;
+    for (isize i = 0; i < src.len && w + 1u < cap; ++i) {
+        u8 ch = src.data[i];
+        if (ch == '\\' && i + 1 < src.len) {
+            u8 nx = src.data[i + 1];
+            if (nx == '\\') {
+                dst[w++] = '\\';
+                i++;
+                continue;
+            }
+            if (nx == 't') {
+                dst[w++] = '\t';
+                i++;
+                continue;
+            }
+            if (nx == 'n') {
+                dst[w++] = '\n';
+                i++;
+                continue;
+            }
+            if (nx == 'r') {
+                dst[w++] = '\r';
+                i++;
+                continue;
+            }
+        }
+        dst[w++] = (char)ch;
+    }
+    dst[w] = '\0';
+    return w;
+}
+
+void media_sanitize_lang(const char *code, char out[16]) {
+    u32 n = 0u;
+    if (code) {
+        for (u32 i = 0u; code[i] && n + 1u < 16u; ++i) {
+            u8 ch = (u8)code[i];
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
+                out[n++] = (char)ascii_lower(ch);
+            }
+        }
+    }
+    out[n] = '\0';
+    if (n == 0u) s8_copy_z(s8_lit("en"), out, 16u);
+}
+
 /* ---- Persistent App-Named State File (os_app_data_dir(app_name)/state.ini) ---- */
 void media_persist_state_locked(void) {
+    if (g_media.state_load_failed) return;
     const char *app = g_media.app_name[0] ? g_media.app_name : "musicplayer";
     char dir[OS_PATH_MAX], path[OS_PATH_MAX];
     if (!os_app_data_dir(app, dir, sizeof(dir))) return;
@@ -1444,26 +1546,34 @@ void media_persist_state_locked(void) {
 
     OutBuf out;
     out_init(&out, 4096);
-    out_fmt(&out, "# Music Player persistent library state (UTF-8)\n");
+    out_fmt(&out, "# fc-state-v2\n");
     if (g_media.view && g_media.view->music_dir[0]) {
-        out_fmt(&out, "dir\t%s\n", g_media.view->music_dir);
+        out_fmt(&out, "dir\t");
+        media_out_escaped_cstr(&out, g_media.view->music_dir);
+        out_fmt(&out, "\n");
     }
     for (u32 i = 0; i < g_media.ext_count; ++i) {
         if (g_media.ext_paths[i] && g_media.ext_paths[i][0]) {
-            out_fmt(&out, "ext\t%s\n", g_media.ext_paths[i]);
+            out_fmt(&out, "ext\t");
+            media_out_escaped_cstr(&out, g_media.ext_paths[i]);
+            out_fmt(&out, "\n");
         }
     }
     out_fmt(&out, "opt\t%u\t%d\t%.3f\t%d\t%u\t%d\t%.1f\t%d\t%d\n",
             g_media.loop_mode, g_media.shuffle ? 1 : 0, (f64)g_media.volume,
             g_media.muted ? 1 : 0, g_media.sort_col, g_media.sort_desc ? 1 : 0,
             (f64)(g_media.font_px > 0.0f ? g_media.font_px : 14.0f),
-            g_media.theme_id, g_media.normalize ? 1 : 0);
-    out_fmt(&out, "cols\t%u\t%d\t%s\n",
+            g_media.theme_explicit ? g_media.theme_id : 0, g_media.normalize ? 1 : 0);
+    out_fmt(&out, "cols\t%u\t%d\t",
             g_media.col_mask & MEDIA_COL_ALL_BITS,
-            g_media.col_date_mode ? 1 : 0,
-            g_media.custom_col_key);
+            g_media.col_date_mode ? 1 : 0);
+    media_out_escaped_cstr(&out, g_media.custom_col_key);
+    out_fmt(&out, "\n");
     out_fmt(&out, "autoplay\t%d\n", g_media.autoplay_on_launch ? 1 : 0);
     out_fmt(&out, "seek_btns\t%d\n", g_media.show_seek_btns ? 1 : 0);
+    if (g_media.theme_explicit) {
+        out_fmt(&out, "theme\t%d\n", g_media.theme_id);
+    }
     if (g_media.lang_explicit && g_media.lang_code[0]) {
         out_fmt(&out, "lang\t%s\n", g_media.lang_code);
     }
@@ -1473,65 +1583,75 @@ void media_persist_state_locked(void) {
     }
     out_fmt(&out, "\n");
     for (u32 i = 0; i < g_media.playlist_count; ++i) {
-        out_fmt(&out, "pl\t%016llx\t%s\n",
-                (u64)g_media.playlist[i].content_hash,
-                g_media.playlist[i].relpath ? g_media.playlist[i].relpath : "");
+        out_fmt(&out, "pl\t%016llx\t", (u64)g_media.playlist[i].content_hash);
+        media_out_escaped_cstr(&out, g_media.playlist[i].relpath ? g_media.playlist[i].relpath : "");
+        out_fmt(&out, "\n");
     }
     for (u32 i = 0; i < g_media.crop_count; ++i) {
         if (g_media.crops[i].cleared) {
-            out_fmt(&out, "nocrop\t%016llx\t%s\n",
-                    (u64)g_media.crops[i].content_hash,
-                    g_media.crops[i].relpath ? g_media.crops[i].relpath : "");
+            out_fmt(&out, "nocrop\t%016llx\t", (u64)g_media.crops[i].content_hash);
+            media_out_escaped_cstr(&out, g_media.crops[i].relpath ? g_media.crops[i].relpath : "");
+            out_fmt(&out, "\n");
         } else {
-            out_fmt(&out, "crop\t%016llx\t%.3f\t%.3f\t%s\n",
+            out_fmt(&out, "crop\t%016llx\t%.3f\t%.3f\t",
                     (u64)g_media.crops[i].content_hash,
                     (f64)g_media.crops[i].crop_start_sec,
-                    (f64)g_media.crops[i].crop_end_sec,
-                    g_media.crops[i].relpath ? g_media.crops[i].relpath : "");
+                    (f64)g_media.crops[i].crop_end_sec);
+            media_out_escaped_cstr(&out, g_media.crops[i].relpath ? g_media.crops[i].relpath : "");
+            out_fmt(&out, "\n");
         }
     }
     if (g_media.sf_default_ref[0]) {
-        out_fmt(&out, "sf_def\t%s\n", g_media.sf_default_ref);
+        out_fmt(&out, "sf_def\t");
+        media_out_escaped_cstr(&out, g_media.sf_default_ref);
+        out_fmt(&out, "\n");
     }
     for (u32 i = 0; i < g_media.sf_user_count; ++i) {
         if (g_media.sf_users[i].path && g_media.sf_users[i].path[0]) {
-            out_fmt(&out, "sf\t%016llx\t%llu\t%s\n",
+            out_fmt(&out, "sf\t%016llx\t%llu\t",
                     (u64)g_media.sf_users[i].content_hash,
-                    (u64)g_media.sf_users[i].file_size,
-                    g_media.sf_users[i].path);
+                    (u64)g_media.sf_users[i].file_size);
+            media_out_escaped_cstr(&out, g_media.sf_users[i].path);
+            out_fmt(&out, "\n");
         }
     }
     for (u32 i = 0; i < g_media.sf_hidden_count; ++i) {
         if (g_media.sf_hidden[i] && g_media.sf_hidden[i][0]) {
-            out_fmt(&out, "sfhide\t%s\n", g_media.sf_hidden[i]);
+            out_fmt(&out, "sfhide\t");
+            media_out_escaped_cstr(&out, g_media.sf_hidden[i]);
+            out_fmt(&out, "\n");
         }
     }
     for (u32 i = 0; i < g_media.sf_override_count; ++i) {
         if (g_media.sf_overrides[i].sf_ref && g_media.sf_overrides[i].sf_ref[0]) {
-            out_fmt(&out, "sft\t%016llx\t%016llx\t%llu\t%s\t%s\n",
+            out_fmt(&out, "sft\t%016llx\t%016llx\t%llu\t",
                     (u64)g_media.sf_overrides[i].content_hash,
                     (u64)g_media.sf_overrides[i].sf_hash,
-                    (u64)g_media.sf_overrides[i].sf_size,
-                    g_media.sf_overrides[i].sf_ref,
-                    g_media.sf_overrides[i].relpath ? g_media.sf_overrides[i].relpath : "");
+                    (u64)g_media.sf_overrides[i].sf_size);
+            media_out_escaped_cstr(&out, g_media.sf_overrides[i].sf_ref);
+            out_fmt(&out, "\t");
+            media_out_escaped_cstr(&out, g_media.sf_overrides[i].relpath ? g_media.sf_overrides[i].relpath : "");
+            out_fmt(&out, "\n");
         }
     }
     if (g_media.view && g_media.view->has_track &&
         g_media.active_track_id >= 0 && (u32)g_media.active_track_id < g_media.track_count) {
         const TrackItem *t = &g_media.tracks[g_media.active_track_id];
         if (t->relpath && t->relpath[0]) {
-            out_fmt(&out, "play\t%u\t%d\t%016llx\t0.000\t%s\n",
+            out_fmt(&out, "play\t%u\t%d\t%016llx\t0.000\t",
                     g_media.play_source,
                     g_media.playlist_playing_idx,
-                    (u64)t->content_hash,
-                    t->relpath);
+                    (u64)t->content_hash);
+            media_out_escaped_cstr(&out, t->relpath);
+            out_fmt(&out, "\n");
         }
     } else if (g_media.restore_play_pending && g_media.restore_play_relpath[0]) {
-        out_fmt(&out, "play\t%u\t%d\t%016llx\t0.000\t%s\n",
+        out_fmt(&out, "play\t%u\t%d\t%016llx\t0.000\t",
                 g_media.restore_play_source,
                 g_media.restore_play_pl_idx,
-                (u64)g_media.restore_play_hash,
-                g_media.restore_play_relpath);
+                (u64)g_media.restore_play_hash);
+        media_out_escaped_cstr(&out, g_media.restore_play_relpath);
+        out_fmt(&out, "\n");
     }
     if (!out.oom && out.data && out.len > 0) {
         if (!os_file_write_atomic(path, out.data, out.len)) {
@@ -1618,8 +1738,15 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
     if (!os_app_data_dir(app, dir, sizeof(dir))) return;
     if (cstr_fmt(path, sizeof(path), "%s/state.ini", dir) >= sizeof(path)) return;
     usize bytes = 0;
-    u8 *data = os_file_read_alloc(path, MB(16), &bytes);
-    if (!data) return;
+    u8 *data = os_file_read_alloc(path, MB(64), &bytes);
+    if (!data) {
+        if (os_file_exists(path)) {
+            g_media.state_load_failed = 1;
+            os_stderr_fmt("media: failed to read existing state %s (refusing to overwrite)\n", path);
+        }
+        return;
+    }
+    g_media.state_load_failed = 0;
 
     media_free_playlist_entries(g_media.playlist, g_media.playlist_count);
     g_media.playlist = NULL;
@@ -1644,21 +1771,33 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
     g_media.restore_play_hash = 0ULL;
     g_media.restore_play_relpath[0] = '\0';
 
+    b32 saw_theme_line = 0;
+    b32 saw_opt_theme = 0;
+    i32 opt_theme_val = 0;
+    b32 escaped_v2 = 0;
     s8 rem = s8_from_parts(data, (isize)bytes);
     while (rem.len > 0) {
         s8_cut_result ln = s8_cut(rem, '\n');
         rem = ln.tail;
         s8 line = ln.head;
         if (line.len > 0 && line.data[line.len - 1] == '\r') line.len--;
-        if (line.len == 0 || line.data[0] == '#') continue;
+        if (line.len == 0) continue;
+        if (line.data[0] == '#') {
+            if (s8_eq(line, s8_lit("# fc-state-v2"))) escaped_v2 = 1;
+            continue;
+        }
         s8_cut_result c0 = s8_cut(line, '\t');
         if (!c0.ok) continue;
         if (s8_eq(c0.head, s8_lit("dir"))) {
-            if (out_saved_dir && saved_dir_cap > 0) s8_copy_z(c0.tail, out_saved_dir, saved_dir_cap);
+            if (out_saved_dir && saved_dir_cap > 0) {
+                if (escaped_v2) media_unescape_s8(c0.tail, out_saved_dir, saved_dir_cap);
+                else s8_copy_z(c0.tail, out_saved_dir, saved_dir_cap);
+            }
         } else if (s8_eq(c0.head, s8_lit("ext"))) {
             if (c0.tail.len > 0) {
                 char ep[OS_PATH_MAX];
-                s8_copy_z(c0.tail, ep, sizeof(ep));
+                if (escaped_v2) media_unescape_s8(c0.tail, ep, sizeof(ep));
+                else s8_copy_z(c0.tail, ep, sizeof(ep));
                 media_push_ext_path_locked(ep);
             }
         } else if (s8_eq(c0.head, s8_lit("opt"))) {
@@ -1672,25 +1811,32 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
             s8_cut_result t7 = t6.ok ? s8_cut(t6.tail, '\t') : (s8_cut_result){0};
             s8_cut_result t8 = t7.ok ? s8_cut(t7.tail, '\t') : (s8_cut_result){0};
             i64 lm = 0, sh = 0, mt = 0, sc = MEDIA_SORT_CREATED, sd = 1, th = 0, nm = 0;
+            f64 vol_d = 0.0;
             if (s8_parse_i64(t1.head, &lm)) g_media.loop_mode = (u32)Clamp(0, (i32)lm, 2);
             if (s8_parse_i64(t2.head, &sh)) g_media.shuffle = sh ? 1 : 0;
-            g_media.volume = clamp_f32(0.0f, media_parse_f32_s8(t3.head), 1.0f);
+            if (s8_parse_f64(t3.head, &vol_d) && media_f64_finite(vol_d)) {
+                g_media.volume = clamp_f32(0.0f, (f32)vol_d, 1.0f);
+            }
             if (s8_parse_i64(t4.head, &mt)) g_media.muted = mt ? 1 : 0;
             if (t5.ok && s8_parse_i64(t5.head, &sc)) g_media.sort_col = (u32)Clamp(0, (i32)sc, (i32)MEDIA_SORT_TAG_NAME);
             if (t6.ok) {
                 if (s8_parse_i64(t6.head, &sd)) g_media.sort_desc = sd ? 1 : 0;
                 if (t7.ok) {
                     f32 fp = media_parse_f32_s8(t7.head);
-                    if (fp >= 10.0f && fp <= 28.0f) g_media.font_px = fp;
+                    if (media_f32_finite(fp) && fp >= 10.0f && fp <= 28.0f) g_media.font_px = fp;
                     if (t8.ok) {
-                        if (s8_parse_i64(t8.head, &th)) g_media.theme_id = Clamp(0, (i32)th, 64);
+                        if (s8_parse_i64(t8.head, &th)) {
+                            saw_opt_theme = 1;
+                            opt_theme_val = Clamp(0, (i32)th, 64);
+                        }
                         if (s8_parse_i64(t8.tail, &nm)) g_media.normalize = nm ? 1 : 0;
                     } else if (s8_parse_i64(t7.tail, &th)) {
-                        g_media.theme_id = Clamp(0, (i32)th, 64);
+                        saw_opt_theme = 1;
+                        opt_theme_val = Clamp(0, (i32)th, 64);
                     }
                 } else {
                     f32 fp = media_parse_f32_s8(t6.tail);
-                    if (fp >= 10.0f && fp <= 28.0f) g_media.font_px = fp;
+                    if (media_f32_finite(fp) && fp >= 10.0f && fp <= 28.0f) g_media.font_px = fp;
                 }
             } else if (t5.ok && s8_parse_i64(t5.tail, &sd)) {
                 g_media.sort_desc = sd ? 1 : 0;
@@ -1708,7 +1854,8 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
                     g_media.col_date_mode = dm ? 1 : 0;
                 }
                 if (c2.ok) {
-                    s8_copy_z(c2.tail, g_media.custom_col_key, sizeof(g_media.custom_col_key));
+                    if (escaped_v2) media_unescape_s8(c2.tail, g_media.custom_col_key, sizeof(g_media.custom_col_key));
+                    else s8_copy_z(c2.tail, g_media.custom_col_key, sizeof(g_media.custom_col_key));
                 }
             }
         } else if (s8_eq(c0.head, s8_lit("autoplay"))) {
@@ -1721,9 +1868,18 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
             if (s8_parse_i64(c0.tail, &sbv)) {
                 g_media.show_seek_btns = sbv ? 1 : 0;
             }
+        } else if (s8_eq(c0.head, s8_lit("theme"))) {
+            i64 th = 0;
+            if (s8_parse_i64(c0.tail, &th)) {
+                g_media.theme_id = Clamp(0, (i32)th, 64);
+                g_media.theme_explicit = 1;
+                saw_theme_line = 1;
+            }
         } else if (s8_eq(c0.head, s8_lit("lang"))) {
             if (c0.tail.len > 0) {
-                s8_copy_z(c0.tail, g_media.lang_code, sizeof(g_media.lang_code));
+                char raw_lang[16];
+                s8_copy_z(c0.tail, raw_lang, sizeof(raw_lang));
+                media_sanitize_lang(raw_lang, g_media.lang_code);
                 g_media.lang_explicit = 1;
             }
         } else if (s8_eq(c0.head, s8_lit("colw"))) {
@@ -1731,7 +1887,7 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
             for (u32 i = 0u; i < MEDIA_COL_COUNT && rem_w.len > 0; ++i) {
                 s8_cut_result cw = s8_cut(rem_w, '\t');
                 f32 wv = media_parse_f32_s8(cw.ok ? cw.head : rem_w);
-                if (wv >= 40.0f && wv <= 420.0f) g_media.col_widths[i] = wv;
+                if (media_f32_finite(wv) && wv >= 40.0f && wv <= 420.0f) g_media.col_widths[i] = wv;
                 if (!cw.ok) break;
                 rem_w = cw.tail;
             }
@@ -1739,7 +1895,8 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
             s8_cut_result c1 = s8_cut(c0.tail, '\t');
             if (c1.ok && c1.tail.len > 0) {
                 char rel[OS_PATH_MAX];
-                s8_copy_z(c1.tail, rel, sizeof(rel));
+                if (escaped_v2) media_unescape_s8(c1.tail, rel, sizeof(rel));
+                else s8_copy_z(c1.tail, rel, sizeof(rel));
                 u64 h = media_parse_hex_u64(c1.head);
                 media_push_playlist_entry_locked(rel, h, -1);
             }
@@ -1749,24 +1906,31 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
             s8_cut_result c3 = s8_cut(c2.tail, '\t');
             if (c1.ok && c2.ok && c3.ok && c3.tail.len > 0) {
                 char rel[OS_PATH_MAX];
-                s8_copy_z(c3.tail, rel, sizeof(rel));
+                if (escaped_v2) media_unescape_s8(c3.tail, rel, sizeof(rel));
+                else s8_copy_z(c3.tail, rel, sizeof(rel));
                 u64 h = media_parse_hex_u64(c1.head);
                 f32 cs = media_parse_f32_s8(c2.head);
                 f32 ce = media_parse_f32_s8(c3.head);
-                u8 cleared = (cs <= 0.01f && ce <= 0.01f) ? 1u : 0u;
-                media_upsert_crop_entry_locked(rel, h, cs, ce, cleared);
+                if (media_f32_finite(cs) && media_f32_finite(ce)) {
+                    if (cs < 0.0f) cs = 0.0f;
+                    if (ce < 0.0f) ce = 0.0f;
+                    u8 cleared = (cs <= 0.01f && ce <= 0.01f) ? 1u : 0u;
+                    media_upsert_crop_entry_locked(rel, h, cs, ce, cleared);
+                }
             }
         } else if (s8_eq(c0.head, s8_lit("nocrop"))) {
             s8_cut_result c1 = s8_cut(c0.tail, '\t');
             if (c1.ok && c1.tail.len > 0) {
                 char rel[OS_PATH_MAX];
-                s8_copy_z(c1.tail, rel, sizeof(rel));
+                if (escaped_v2) media_unescape_s8(c1.tail, rel, sizeof(rel));
+                else s8_copy_z(c1.tail, rel, sizeof(rel));
                 u64 h = media_parse_hex_u64(c1.head);
                 media_upsert_crop_entry_locked(rel, h, 0.0f, 0.0f, 1u);
             }
         } else if (s8_eq(c0.head, s8_lit("sf_def"))) {
             if (c0.tail.len > 0) {
-                s8_copy_z(c0.tail, g_media.sf_default_ref, sizeof(g_media.sf_default_ref));
+                if (escaped_v2) media_unescape_s8(c0.tail, g_media.sf_default_ref, sizeof(g_media.sf_default_ref));
+                else s8_copy_z(c0.tail, g_media.sf_default_ref, sizeof(g_media.sf_default_ref));
             }
         } else if (s8_eq(c0.head, s8_lit("sf"))) {
             s8_cut_result c1 = s8_cut(c0.tail, '\t');
@@ -1777,13 +1941,15 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
                 i64 sz_i = 0;
                 if (s8_parse_i64(c2.head, &sz_i) && sz_i > 0) sz = (u64)sz_i;
                 char pbuf[OS_PATH_MAX];
-                s8_copy_z(c2.tail, pbuf, sizeof(pbuf));
+                if (escaped_v2) media_unescape_s8(c2.tail, pbuf, sizeof(pbuf));
+                else s8_copy_z(c2.tail, pbuf, sizeof(pbuf));
                 if (pbuf[0]) media_sf_upsert_user_locked(pbuf, h, sz);
             }
         } else if (s8_eq(c0.head, s8_lit("sfhide"))) {
             if (c0.tail.len > 0) {
                 char pbuf[OS_PATH_MAX];
-                s8_copy_z(c0.tail, pbuf, sizeof(pbuf));
+                if (escaped_v2) media_unescape_s8(c0.tail, pbuf, sizeof(pbuf));
+                else s8_copy_z(c0.tail, pbuf, sizeof(pbuf));
                 if (pbuf[0]) media_sf_add_hidden_locked(pbuf);
             }
         } else if (s8_eq(c0.head, s8_lit("sft"))) {
@@ -1799,8 +1965,13 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
                 if (s8_parse_i64(c3.head, &sfsz_i) && sfsz_i > 0) sfsz = (u64)sfsz_i;
                 char sfref[MEDIA_PATH_MAX];
                 char rel[MEDIA_PATH_MAX];
-                s8_copy_z(c4.head, sfref, sizeof(sfref));
-                s8_copy_z(c4.tail, rel, sizeof(rel));
+                if (escaped_v2) {
+                    media_unescape_s8(c4.head, sfref, sizeof(sfref));
+                    media_unescape_s8(c4.tail, rel, sizeof(rel));
+                } else {
+                    s8_copy_z(c4.head, sfref, sizeof(sfref));
+                    s8_copy_z(c4.tail, rel, sizeof(rel));
+                }
                 if (sfref[0] && (rel[0] || thash != 0ULL)) {
                     media_sf_upsert_override_locked(rel, thash, sfref, sfh, sfsz);
                 }
@@ -1819,13 +1990,23 @@ void media_load_persisted_state_locked(char *out_saved_dir, usize saved_dir_cap)
                     g_media.restore_play_pl_idx = (usrc == MEDIA_SOURCE_PLAYLIST && pidx >= 0) ? (i32)pidx : -1;
                     g_media.restore_play_hash = media_parse_hex_u64(c3.head);
                     /* Deliberately do not restore scrubber offset: always start at beginning. */
-                    s8_copy_z(c4.tail, g_media.restore_play_relpath, sizeof(g_media.restore_play_relpath));
+                    if (escaped_v2) media_unescape_s8(c4.tail, g_media.restore_play_relpath, sizeof(g_media.restore_play_relpath));
+                    else s8_copy_z(c4.tail, g_media.restore_play_relpath, sizeof(g_media.restore_play_relpath));
                     g_media.restore_play_pending = g_media.restore_play_relpath[0] ? 1 : 0;
                 }
             }
         }
     }
     os_mem_free(data);
+    if (!saw_theme_line) {
+        if (saw_opt_theme && opt_theme_val > 0) {
+            g_media.theme_id = opt_theme_val;
+            g_media.theme_explicit = 1;
+        } else {
+            g_media.theme_id = media_default_theme_id();
+            g_media.theme_explicit = 0;
+        }
+    }
     g_media.state_loaded = 1;
 }
 
@@ -2077,6 +2258,10 @@ void media_restore_undo_snap_locked(i32 idx) {
         g_media.track_count = tw;
         g_media.active_track_id = next_active;
         g_media.library_total_sec = total_sec;
+        if (tracks_changed) {
+            /* Rebuild rel_ht immediately after compaction BEFORE calling media_resolve_track_id_locked(). */
+            media_rebuild_track_indices_locked();
+        }
 
         for (u32 i = 0; i < g_media.ext_count; ++i) {
             const char *ep = g_media.ext_paths[i];
@@ -2134,6 +2319,7 @@ void media_restore_undo_snap_locked(i32 idx) {
             tracks_changed = 1;
         }
         if (tracks_changed) {
+            g_media.tracks_layout_gen++;
             media_rebuild_track_indices_locked();
             media_rebuild_custom_tag_keys_locked();
             media_rebuild_filtered_sorted_locked();
@@ -2144,7 +2330,30 @@ void media_restore_undo_snap_locked(i32 idx) {
     media_rebind_playlist_ids_locked();
 
     /* Restore playback state seamlessly when the same track stays active, or reopen when changed. */
-    if (!s->has_track) {
+    if (dir_changed) {
+        /* Folder switch undo: stop old folder's playback and defer restore until new scan completes. */
+        if (prev_has || g_media.active_track_id >= 0) {
+            g_media.play_source = MEDIA_SOURCE_NONE;
+            g_media.active_track_id = -1;
+            g_media.playlist_playing_idx = -1;
+            g_media.cmd_mask = MEDIA_CMD_BIT_STOP;
+            if (g_media.view) {
+                g_media.view->has_track = 0;
+                g_media.view->playing = 0;
+                g_media.view->paused = 0;
+                g_media.view->position_sec = 0.0f;
+            }
+            os_cond_signal(g_media.cv);
+        }
+        if (s->has_track && s->active_relpath[0]) {
+            g_media.restore_play_pending = 1;
+            g_media.restore_play_source = s->play_source;
+            g_media.restore_play_pl_idx = s->playlist_playing_idx;
+            g_media.restore_play_hash = s->active_hash;
+            s8_copy_z(s8_from_cstr(s->active_relpath),
+                      g_media.restore_play_relpath, sizeof(g_media.restore_play_relpath));
+        }
+    } else if (!s->has_track) {
         if (prev_has || g_media.active_track_id >= 0) {
             g_media.play_source = MEDIA_SOURCE_NONE;
             g_media.active_track_id = -1;
@@ -2218,6 +2427,21 @@ void media_restore_undo_snap_locked(i32 idx) {
                     os_cond_signal(g_media.cv);
                 }
             }
+        } else {
+            /* Unresolvable track in current folder: stop active playback cleanly instead of leaving old track playing. */
+            if (prev_has || g_media.active_track_id >= 0) {
+                g_media.play_source = MEDIA_SOURCE_NONE;
+                g_media.active_track_id = -1;
+                g_media.playlist_playing_idx = -1;
+                g_media.cmd_mask = MEDIA_CMD_BIT_STOP;
+                if (g_media.view) {
+                    g_media.view->has_track = 0;
+                    g_media.view->playing = 0;
+                    g_media.view->paused = 0;
+                    g_media.view->position_sec = 0.0f;
+                }
+                os_cond_signal(g_media.cv);
+            }
         }
     }
 
@@ -2232,6 +2456,9 @@ void media_restore_undo_snap_locked(i32 idx) {
         MemoryZero(&sreq, sizeof(sreq));
         sreq.mode = MEDIA_SCAN_FULL;
         s8_copy_z(s8_from_cstr(s->music_dir), sreq.dir, sizeof(sreq.dir));
+        u32 gen = __atomic_add_fetch(&g_media.scan_gen, 1u, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&g_media.queued_scan_gen, gen, __ATOMIC_RELEASE);
+        if (g_media.view) __atomic_store_n(&g_media.view->scan_busy, 1u, __ATOMIC_RELEASE);
         os_worker_submit(g_media.scanner, &sreq);
     }
 }
@@ -2265,8 +2492,13 @@ static void meta_cache_rebuild_ht(MetaCache *mc) {
     for (u32 i = 0; i < mc->count; ++i) {
         u64 h = mc->entries[i].relpath_hash;
         u32 slot = (u32)(h ^ (h >> 32)) & mask;
-        while (ht[slot] >= 0) slot = (slot + 1u) & mask;
-        ht[slot] = (i32)i;
+        for (u32 probe = 0u; probe <= mask; ++probe) {
+            u32 idx = (slot + probe) & mask;
+            if (ht[idx] < 0) {
+                ht[idx] = (i32)i;
+                break;
+            }
+        }
     }
     mc->ht = ht;
     mc->ht_mask = mask;
@@ -2342,7 +2574,7 @@ void media_meta_cache_load(MetaCache *mc, const char *app_name, const char *root
     if (!os_app_data_dir(app, dir, sizeof(dir))) return;
     if (cstr_fmt(path, sizeof(path), "%s/meta.tsv", dir) >= sizeof(path)) return;
     usize bytes = 0;
-    u8 *data = os_file_read_alloc(path, MB(32), &bytes);
+    u8 *data = os_file_read_alloc(path, MB(64), &bytes);
     if (!data) return;
 
     s8 rem = s8_from_parts(data, (isize)bytes);
@@ -2351,10 +2583,22 @@ void media_meta_cache_load(MetaCache *mc, const char *app_name, const char *root
     s8 hline = hdr.head;
     if (hline.len > 0 && hline.data[hline.len - 1] == '\r') hline.len--;
     s8_cut_result hc = s8_cut(hline, '\t');
+    b32 escaped_v2 = 0;
+    if (rem.len > 0) {
+        s8_cut_result l2 = s8_cut(rem, '\n');
+        s8 line2 = l2.head;
+        if (line2.len > 0 && line2.data[line2.len - 1] == '\r') line2.len--;
+        if (s8_eq(line2, s8_lit("# fc-meta-v2"))) {
+            escaped_v2 = 1;
+            rem = l2.tail;
+        }
+    }
     char hdr_root[OS_PATH_MAX];
     if (hc.ok && s8_eq(hc.head, s8_lit("# FastC MediaMeta v2")) &&
         hc.tail.len < (isize)sizeof(hdr_root) &&
-        (s8_copy_z(hc.tail, hdr_root, sizeof(hdr_root)), media_path_eq(hdr_root, root))) {
+        ((escaped_v2 ? media_unescape_s8(hc.tail, hdr_root, sizeof(hdr_root))
+                     : (s8_copy_z(hc.tail, hdr_root, sizeof(hdr_root)), 0u)),
+         media_path_eq(hdr_root, root))) {
         while (rem.len > 0) {
             s8_cut_result ln = s8_cut(rem, '\n');
             rem = ln.tail;
@@ -2379,16 +2623,38 @@ void media_meta_cache_load(MetaCache *mc, const char *app_name, const char *root
             i64 mtime = 0;
             i64 rate = 48000;
             i64 yr = 0;
-            if (!s8_parse_i64(c0.head, &fsz) || !s8_parse_i64(c1.head, &mtime)) continue;
+            if (!s8_parse_i64(c0.head, &fsz) || fsz < 0 || !s8_parse_i64(c1.head, &mtime)) continue;
             f32 dur = media_parse_f32_s8(c2.head);
+            if (!media_f32_finite(dur) || dur < 0.0f || dur > 86400.0f * 30.0f) dur = 0.0f;
             s8_parse_i64(c3.head, &rate);
             u64 chash = media_parse_hex_u64(c4.head);
             s8_parse_i64(c5.head, &yr);
             char rel[OS_PATH_MAX];
-            s8_copy_z(c10.tail, rel, sizeof(rel));
-            meta_cache_push(mc, rel, (u64)fsz, mtime, dur, (u32)(rate > 0 ? rate : 48000), chash,
-                            (u16)((yr >= 0 && yr <= 9999) ? yr : 0),
-                            c6.head, c7.head, c8.head, c9.head, c10.head);
+            if (escaped_v2) {
+                char u_art[MEDIA_TAG_EXTRA_MAX];
+                char u_alb[MEDIA_TAG_EXTRA_MAX];
+                char u_ttl[MEDIA_TAG_EXTRA_MAX];
+                char u_gnr[MEDIA_TAG_EXTRA_MAX];
+                char u_ext[MEDIA_TAG_EXTRA_MAX];
+                usize la = media_unescape_s8(c6.head, u_art, sizeof(u_art));
+                usize lb = media_unescape_s8(c7.head, u_alb, sizeof(u_alb));
+                usize lt = media_unescape_s8(c8.head, u_ttl, sizeof(u_ttl));
+                usize lg = media_unescape_s8(c9.head, u_gnr, sizeof(u_gnr));
+                usize le = media_unescape_s8(c10.head, u_ext, sizeof(u_ext));
+                media_unescape_s8(c10.tail, rel, sizeof(rel));
+                meta_cache_push(mc, rel, (u64)fsz, mtime, dur, (u32)(rate > 0 ? rate : 48000), chash,
+                                (u16)((yr >= 0 && yr <= 9999) ? yr : 0),
+                                s8_from_parts((u8 *)u_art, (isize)la),
+                                s8_from_parts((u8 *)u_alb, (isize)lb),
+                                s8_from_parts((u8 *)u_ttl, (isize)lt),
+                                s8_from_parts((u8 *)u_gnr, (isize)lg),
+                                s8_from_parts((u8 *)u_ext, (isize)le));
+            } else {
+                s8_copy_z(c10.tail, rel, sizeof(rel));
+                meta_cache_push(mc, rel, (u64)fsz, mtime, dur, (u32)(rate > 0 ? rate : 48000), chash,
+                                (u16)((yr >= 0 && yr <= 9999) ? yr : 0),
+                                c6.head, c7.head, c8.head, c9.head, c10.head);
+            }
         }
         meta_cache_rebuild_ht(mc);
     }

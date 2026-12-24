@@ -130,7 +130,7 @@ target_include_directories(fc_standalone_test PRIVATE
 )
 target_link_libraries(fc_standalone_test PRIVATE fc_host_core m)
 set_target_properties(fc_standalone_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
-fastc_add_c_test(library-test SRCS tests/native/scenarios/library.c LIBS fc_media_opt m)
+fastc_add_c_test(library-test SRCS tests/native/scenarios/library.c LIBS fc_media_opt fc_host_audio m)
 fastc_add_c_test(metadata-test SRCS tests/native/scenarios/metadata.c LIBS fc_thirdparty_codecs m)
 fastc_add_c_test(musicplayer-core-test
     SRCS tests/native/musicplayer_core.c tests/native/mp_harness.c tests/native/mp_fixtures.c

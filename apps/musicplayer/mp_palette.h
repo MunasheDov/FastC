@@ -88,9 +88,9 @@ internal b32 mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, co
         MemoryZero(&items[n], sizeof(items[n]));
         if (CMDS[i].action == MP_ACT_OPEN_SOUNDFONTS) {
             const char *gname = v->sf_global_resolved_name[0] ? v->sf_global_resolved_name : "OPL3 FM";
-            s8_copy_z(s8_from_cstr(gname), hints[i], sizeof(hints[i]));
+            mp_copy_utf8_trunc(gname, hints[i], sizeof(hints[i]));
         } else if (CMDS[i].extra_hint && CMDS[i].extra_hint[0]) {
-            s8_copy_z(s8_from_cstr(CMDS[i].extra_hint), hints[i], sizeof(hints[i]));
+            mp_copy_utf8_trunc(CMDS[i].extra_hint, hints[i], sizeof(hints[i]));
         } else {
             mp_format_shortcut(CMDS[i].action, hints[i], (i32)sizeof(hints[i]));
         }
@@ -236,12 +236,17 @@ internal b32 mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, co
     pcfg.no_match_label = mp_t(st, MP_STR_PAL_NO_MATCH);
 
     b32 pal_open = 1;
-    i32 prev_pal_lang = st->lang_idx;
     ui_push_font_px(app, 14.0f);
     UIPaletteResult pres = ui_command_palette_ex(app, "mp_m_pal", &pal_open,
                                                  st->palette_query, (i32)sizeof(st->palette_query),
                                                  &st->modal_choice, items, n, &pcfg);
     ui_pop_font_px(app);
+
+    if (st->modal == MODAL_PALETTE && ui_dropdown_is_open(app) && prof_prev != prof_val) {
+        st->col_profile_preview = Clamp(0, prof_prev, MP_PROFILE_COUNT - 1);
+    } else if (st->col_profile_preview != st->col_profile_idx && !st->col_menu_open) {
+        st->col_profile_preview = st->col_profile_idx;
+    }
 
     /* Apply inline setting changes immediately. */
     if (pres.changed_id == MP_PAL_SET_VOLUME || pres.changed_id == MP_PAL_SET_MUTE) {
@@ -258,6 +263,7 @@ internal b32 mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, co
         st->last_normalize = st->normalize;
         if (m && m->set_normalize) m->set_normalize(st->normalize);
     } else if (pres.changed_id == MP_PAL_SET_AUTOPLAY) {
+        st->last_autoplay_on_launch = st->autoplay_on_launch;
         if (m && m->set_autoplay) m->set_autoplay(st->autoplay_on_launch);
     } else if (pres.changed_id == MP_PAL_SET_SEEK_BTNS) {
         st->last_show_seek_btns = st->show_seek_btns;
@@ -273,12 +279,7 @@ internal b32 mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, co
         if (m && m->set_font_px) m->set_font_px(MP_FONT_SIZES[Clamp(0, st->font_idx, MP_FONT_COUNT - 1)]);
     } else if (pres.changed_id == MP_PAL_SET_LANG) {
         i32 next_lang = Clamp(0, st->lang_idx, mp_i18n_count() - 1);
-        if (next_lang != prev_pal_lang) {
-            st->lang_idx = prev_pal_lang;
-            undo_push(app, &st->lang_idx, sizeof(st->lang_idx));
-            st->lang_idx = next_lang;
-            undo_commit(app);
-        }
+        st->lang_idx = next_lang;
         st->last_lang_idx = next_lang;
         st->lang_preview_idx = next_lang;
         if (m && m->set_lang) m->set_lang(mp_i18n_code(next_lang));
@@ -287,10 +288,12 @@ internal b32 mp_draw_palette_modal(App *app, AppState *st, const MediaAPI *m, co
     }
 
     if (!pal_open) {
+        mp_dismiss_menus_and_previews(st);
         st->modal = MODAL_NONE;
         ui_focus(app, NULL);
     }
     if (pres.triggered_id >= 0 && pres.triggered_id < total_cmds) {
+        mp_dismiss_menus_and_previews(st);
         st->modal = MODAL_NONE;
         ui_focus(app, NULL);
         mp_dispatch_action(app, st, m, v, CMDS[pres.triggered_id].action, CMDS[pres.triggered_id].arg, env);

@@ -702,11 +702,33 @@ b32 os_path_realpath(const char *path, char *out, usize cap) {
     if (!path || !path[0] || !out || cap == 0) return 0;
     wchar_t wpath[OS_PATH_MAX];
     if (!utf8_to_wide_long(path, wpath, OS_PATH_MAX)) return 0;
-    wchar_t wfull[OS_PATH_MAX];
-    DWORD n = GetFullPathNameW(wpath, OS_PATH_MAX, wfull, NULL);
-    if (n == 0 || n >= OS_PATH_MAX) return 0;
+    wchar_t wresolved[OS_PATH_MAX];
+    DWORD n = 0;
+    typedef DWORD (WINAPI *FnGetFinalPathNameByHandleW)(HANDLE, LPWSTR, DWORD, DWORD);
+    static FnGetFinalPathNameByHandleW s_get_final = NULL;
+    static b32 s_final_probed = 0;
+    if (!s_final_probed) {
+        HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+        if (k32) {
+            s_get_final = (FnGetFinalPathNameByHandleW)(void *)GetProcAddress(k32, "GetFinalPathNameByHandleW");
+        }
+        s_final_probed = 1;
+    }
+    if (s_get_final) {
+        HANDLE h = CreateFileW(wpath, 0,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            n = s_get_final(h, wresolved, OS_PATH_MAX, FILE_NAME_NORMALIZED);
+            CloseHandle(h);
+        }
+    }
+    if (n == 0 || n >= OS_PATH_MAX) {
+        n = GetFullPathNameW(wpath, OS_PATH_MAX, wresolved, NULL);
+        if (n == 0 || n >= OS_PATH_MAX) return 0;
+    }
     wchar_t wclean[OS_PATH_MAX];
-    win_strip_long_prefix_w(wfull, wclean, OS_PATH_MAX);
+    win_strip_long_prefix_w(wresolved, wclean, OS_PATH_MAX);
     if (!win_wide_to_utf8(wclean, out, cap)) return 0;
     win_norm_slashes(out);
     return 1;
@@ -1419,6 +1441,40 @@ f32 os_system_scroll_lines(void) {
     return 3.0f;
 }
 
+b32 os_prefers_light_theme(void) {
+    char env[32];
+    if (os_env_get("FASTC_OS_THEME", env, sizeof(env)) && env[0]) {
+        if (cstr_eq_nocase(env, "light")) return 1;
+        if (cstr_eq_nocase(env, "dark")) return 0;
+    }
+    HMODULE adv = LoadLibraryW(L"advapi32.dll");
+    if (!adv) return 0;
+    typedef LONG (WINAPI *FnRegOpenKeyExW)(HKEY, LPCWSTR, DWORD, REGSAM, PHKEY);
+    typedef LONG (WINAPI *FnRegQueryValueExW)(HKEY, LPCWSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+    typedef LONG (WINAPI *FnRegCloseKey)(HKEY);
+    FnRegOpenKeyExW p_open = (FnRegOpenKeyExW)(void *)GetProcAddress(adv, "RegOpenKeyExW");
+    FnRegQueryValueExW p_query = (FnRegQueryValueExW)(void *)GetProcAddress(adv, "RegQueryValueExW");
+    FnRegCloseKey p_close = (FnRegCloseKey)(void *)GetProcAddress(adv, "RegCloseKey");
+    b32 is_light = 0;
+    if (p_open && p_query && p_close) {
+        HKEY hk = NULL;
+        if (p_open(HKEY_CURRENT_USER,
+                   L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                   0, KEY_READ, &hk) == ERROR_SUCCESS && hk) {
+            DWORD val = 0;
+            DWORD vtype = 0;
+            DWORD vlen = (DWORD)sizeof(val);
+            if (p_query(hk, L"AppsUseLightTheme", NULL, &vtype, (LPBYTE)&val, &vlen) == ERROR_SUCCESS &&
+                vtype == REG_DWORD && vlen == (DWORD)sizeof(val)) {
+                is_light = val != 0 ? 1 : 0;
+            }
+            p_close(hk);
+        }
+    }
+    FreeLibrary(adv);
+    return is_light;
+}
+
 /* ---- Crypto Randomness, Atomic Update File/PID/Process Helpers (Win32) ---- */
 
 b32 os_exe_path(char *out, usize cap) {
@@ -2050,7 +2106,9 @@ static b32 win_check_cancelled(const OsHttpRequest *req, OsHttpResponse *resp) {
 b32 os_http_get(const OsHttpRequest *req, OsHttpResponse *resp) {
     if (!resp) return 0;
     MemoryZero(resp, sizeof(*resp));
-    if (!req || !req->url || (!cstr_starts_with(req->url, "http://") && !cstr_starts_with(req->url, "https://"))) {
+    if (!req || !req->url ||
+        (!s8_starts_with_nocase(s8_from_cstr(req->url), s8_lit("http://")) &&
+         !s8_starts_with_nocase(s8_from_cstr(req->url), s8_lit("https://")))) {
         cstr_fmt(resp->err, sizeof(resp->err), "Invalid HTTP/HTTPS URL");
         return 0;
     }
@@ -3104,7 +3162,9 @@ static LRESULT CALLBACK win_instance_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LP
     OsInstanceServer *srv = (OsInstanceServer *)(void *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if (msg == WM_COPYDATA && srv) {
         const COPYDATASTRUCT *cd = (const COPYDATASTRUCT *)lp;
-        if (!cd || !cd->lpData || cd->cbData == 0 || cd->cbData > OS_INSTANCE_MSG_MAX) return FALSE;
+        if (!cd || cd->dwData != 0x46434950u || !cd->lpData || cd->cbData == 0 || cd->cbData > OS_INSTANCE_MSG_MAX) {
+            return FALSE;
+        }
         u8 *copy = (u8 *)os_mem_alloc((usize)cd->cbData);
         if (!copy) return FALSE;
         MemoryCopy(copy, cd->lpData, (usize)cd->cbData);
@@ -3164,8 +3224,12 @@ int os_instance_try_forward_or_claim(const char *app_name, const void *msg, usiz
         return OS_INSTANCE_FAILED;
     }
     HANDLE mutex = NULL;
+    u64 start_ns = os_now_ns();
     for (int attempt = 0; attempt < 50; ++attempt) {
-        if (attempt > 0) Sleep(20);
+        if (attempt > 0) {
+            if ((os_now_ns() - start_ns) >= 3000000000ull) break;
+            Sleep(20);
+        }
         if (win_instance_try_send(cls_name, msg, len)) {
             free(mutex_w);
             return OS_INSTANCE_FORWARDED;
@@ -3675,4 +3739,24 @@ b32 os_reveal_file(const char *path) {
     }
     FreeLibrary(h_shell);
     return ok;
+}
+
+void os_notify_file_changed(const char *path) {
+    if (!path || !path[0]) return;
+    wchar_t *wpath = win_utf8_to_wide_alloc(path);
+    if (!wpath) return;
+    for (usize i = 0u; i < OS_PATH_MAX && wpath[i]; ++i) {
+        if (wpath[i] == L'/') wpath[i] = L'\\';
+    }
+    HMODULE h_shell = LoadLibraryW(L"shell32.dll");
+    if (h_shell) {
+        typedef void (WINAPI *FnSHChangeNotify)(LONG, UINT, LPCVOID, LPCVOID);
+        FnSHChangeNotify p_notify = (FnSHChangeNotify)(void *)GetProcAddress(h_shell, "SHChangeNotify");
+        if (p_notify) {
+            /* SHCNE_UPDATEITEM = 0x00002000, SHCNF_PATHW = 0x0005 */
+            p_notify(0x00002000, 0x0005u, wpath, NULL);
+        }
+        FreeLibrary(h_shell);
+    }
+    free(wpath);
 }

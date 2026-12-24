@@ -14,6 +14,8 @@ i32 media_rank_soundfonts(const MediaView *v, const char *query, i32 sf_vis_idx[
 
 int              media_init(int headless);
 void             media_shutdown(void);
+void             media_set_wake_fn(void (*fn)(void));
+void             media_sync_os_theme(void);
 const MediaAPI  *media_api(void);
 const MediaView *media_view(void);
 int              media_shm_ro_fd(void);

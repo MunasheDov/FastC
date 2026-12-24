@@ -237,6 +237,7 @@ b32 host_poll_drag_hover(b32 *out_active, b32 *out_paths_changed,
 }
 
 static int g_window_focus_gained = 0;
+static volatile i32 g_os_theme_changed = 0;
 
 void host_note_window_focus(void) {
     g_window_focus_gained = 1;
@@ -246,4 +247,12 @@ int host_take_window_focus(void) {
     int f = g_window_focus_gained;
     g_window_focus_gained = 0;
     return f;
+}
+
+void host_note_os_theme_changed(void) {
+    __atomic_store_n(&g_os_theme_changed, 1, __ATOMIC_RELEASE);
+}
+
+b32 host_take_os_theme_changed(void) {
+    return __atomic_exchange_n(&g_os_theme_changed, 0, __ATOMIC_ACQ_REL) ? 1 : 0;
 }

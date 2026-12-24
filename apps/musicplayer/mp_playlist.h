@@ -64,11 +64,12 @@ static void mp_draw_playlist(App *app, AppState *st, MpFrame *f) {
     /* Mirrored Playlist Column Header: [Safe Gap | × Remove Gutter | Track | div | Length | (sb)] */
     b32 pl_has_sb = (f->pl_max_px > 0.5f);
     i32 pl_sb_w   = pl_has_sb ? SCROLLBAR_W : 0;
-    i32 pl_avail  = Max(116, f->pl_w - GUTTER_SPLIT_GAP - GUTTER_W - pl_sb_w - COL_DIV_W);
-    i32 max_pl_len_w = Min(160, Max(f->min_len_w, pl_avail - 64));
-    i32 pl_len_w = Clamp(f->min_len_w, (i32)st->col_widths[MEDIA_COL_IDX_PL_LEN], max_pl_len_w);
-    i32 pl_name_w = Max(56, pl_avail - pl_len_w);
-    i32 pl_row_w = f->pl_w - pl_sb_w;
+    i32 pl_avail  = Max(0, f->pl_w - GUTTER_SPLIT_GAP - GUTTER_W - pl_sb_w - COL_DIV_W);
+    i32 max_pl_len_w = Min(160, Max(0, pl_avail - Min(64, pl_avail)));
+    i32 min_pl_len_w = Min(f->min_len_w, max_pl_len_w);
+    i32 pl_len_w = Clamp(min_pl_len_w, (i32)st->col_widths[MEDIA_COL_IDX_PL_LEN], max_pl_len_w);
+    i32 pl_name_w = Max(0, pl_avail - pl_len_w);
+    i32 pl_row_w = Max(0, f->pl_w - pl_sb_w);
 
     f32 x_div_pl_len = (f32)(f->pl_x + GUTTER_SPLIT_GAP + GUTTER_W + pl_name_w);
     f->cdiv_pl_len_hot = (st->drag_mode == DRAG_COL_PL_LEN) ||
@@ -77,11 +78,11 @@ static void mp_draw_playlist(App *app, AppState *st, MpFrame *f) {
         undo_push(app, &st->col_widths[MEDIA_COL_IDX_PL_LEN], sizeof(st->col_widths[MEDIA_COL_IDX_PL_LEN]));
         st->drag_mode = DRAG_COL_PL_LEN;
         st->drag_anchor_x = f->mx;
-        st->drag_start_val = (f32)pl_len_w;
+        st->drag_start_val = Clamp(40.0f, (f32)pl_len_w, 200.0f);
     }
     if (st->drag_mode == DRAG_COL_PL_LEN && f->lheld) {
         f32 dx = f->mx - st->drag_anchor_x;
-        st->col_widths[MEDIA_COL_IDX_PL_LEN] = Clamp((f32)f->min_len_w, st->drag_start_val - dx, (f32)max_pl_len_w);
+        st->col_widths[MEDIA_COL_IDX_PL_LEN] = Clamp(40.0f, Clamp((f32)min_pl_len_w, st->drag_start_val - dx, (f32)max_pl_len_w), 200.0f);
     }
 
     UIWidget *pl_col = ui_row(app, "mp_pl_col");
@@ -137,20 +138,25 @@ static void mp_draw_playlist(App *app, AppState *st, MpFrame *f) {
         app, pl_sb_x, f->pl_list_y, SCROLLBAR_W, f->pl_list_h,
         f->pl_content_px, (f32)f->pl_list_h, &st->pl_scroll_px, &st->pl_scroll_target,
         !f->modal_open && !f->popup_block, &st->drag_mode, DRAG_PL_SCROLL, &st->scroll_drag_grab);
-    f->scroll_anim |= ui_scroll_smooth_step(&st->pl_scroll_px, &st->pl_scroll_target, f->pl_max_px, app->input.dt);
+    if (st->drag_mode != DRAG_PAINT_REMOVE) {
+        f->scroll_anim |= ui_scroll_smooth_step(&st->pl_scroll_px, &st->pl_scroll_target, f->pl_max_px, app->input.dt);
+    }
     i32 pl_first_row = (f->v->playlist_count > 0)
                      ? Clamp(0, (i32)(st->pl_scroll_px / (f32)f->list_row_h), (i32)f->v->playlist_count - 1)
                      : 0;
     st->pl_scroll = (i32)(st->pl_scroll_target / (f32)f->list_row_h + 0.5f);
+    u32 pl_cnt = Min(f->v->pl_count, (u32)MEDIA_WINDOW_ROWS);
+    i32 pl_want = Min(f->pl_vis + 2, (i32)MEDIA_WINDOW_ROWS);
     b32 pl_win_miss = (pl_first_row < (i32)f->v->pl_offset) ||
-                      ((u32)(pl_first_row + f->pl_vis + 2) > f->v->pl_offset + f->v->pl_count &&
-                       f->v->pl_offset + f->v->pl_count < f->v->playlist_count);
+                      ((u32)(pl_first_row + pl_want) > f->v->pl_offset + pl_cnt &&
+                       f->v->pl_offset + pl_cnt < f->v->playlist_count);
     if (pl_win_miss && f->m->set_pl_window) {
-        u32 next_off = (u32)Max(0, pl_first_row - 32);
+        i32 lead = Min(32, Max(0, (i32)MEDIA_WINDOW_ROWS - f->pl_vis) / 2);
+        u32 next_off = (u32)Max(0, pl_first_row - lead);
         f->m->set_pl_window(next_off);
     }
     i32 pl_win_base = (pl_first_row >= (i32)f->v->pl_offset)
-                    ? Clamp(0, pl_first_row - (i32)f->v->pl_offset, (i32)f->v->pl_count)
+                    ? Clamp(0, pl_first_row - (i32)f->v->pl_offset, (i32)pl_cnt)
                     : 0;
     i32 pl_sub_px = (i32)(st->pl_scroll_px - (f32)(pl_first_row * f->list_row_h) + 0.5f);
 
@@ -166,14 +172,14 @@ static void mp_draw_playlist(App *app, AppState *st, MpFrame *f) {
     ui_begin(app, pl_list);
 
     if (f->v->playlist_count > 0) {
-        i32 pl_rows_avail = Max(0, (i32)f->v->pl_count - pl_win_base);
+        i32 pl_rows_avail = Max(0, (i32)pl_cnt - pl_win_base);
         i32 rows_to_draw = Min(Min(f->pl_vis + 2, MEDIA_WINDOW_ROWS), pl_rows_avail);
         i32 pl_song_x0 = f->pl_x + GUTTER_SPLIT_GAP + GUTTER_W;
         i32 pl_song_x1 = f->pl_x + pl_row_w;
         for (i32 r = 0; r < rows_to_draw; ++r) {
             const MediaRow *row = &f->v->pl_rows[pl_win_base + r];
             u32 pidx = f->v->pl_offset + (u32)(pl_win_base + r);
-            b32 marked_rm = (st->drag_mode == DRAG_PAINT_REMOVE && mp_paint_rm_has(st, r));
+            b32 marked_rm = (st->drag_mode == DRAG_PAINT_REMOVE && mp_paint_rm_has(st, (i32)pidx));
             i32 ry0 = f->pl_list_y + r * f->list_row_h - pl_sub_px;
             b32 row_hov = (!f->modal_open && !f->popup_block &&
                            (st->drag_mode == DRAG_NONE || st->drag_mode == DRAG_PL_REORDER ||
@@ -221,9 +227,9 @@ static void mp_draw_playlist(App *app, AppState *st, MpFrame *f) {
             if (!f->modal_open && !f->popup_block && rsig.pressed) {
                 st->active_list = 1;
                 st->drag_mode = DRAG_PAINT_REMOVE;
-                st->paint_rm_base = (i32)f->v->pl_offset + pl_win_base;
-                st->paint_rm_start = r;
-                st->paint_last_row = r;
+                st->paint_rm_base = 0;
+                st->paint_rm_start = (i32)pidx;
+                st->paint_last_row = (i32)pidx;
             }
 
             DrawColor no_bg = draw_color(0, 0, 0, 0);
@@ -232,7 +238,10 @@ static void mp_draw_playlist(App *app, AppState *st, MpFrame *f) {
             DrawColor miss_tag_fg = f->th->err;
 
             char pl_tip[512];
-            b32 has_pl_tip = mp_format_track_tooltip(st, f->m, f->v, row, 0, pl_tip, sizeof(pl_tip));
+            b32 has_pl_tip = 0;
+            if (row_hov && st->drag_mode == DRAG_NONE) {
+                has_pl_tip = mp_format_track_tooltip(st, f->m, f->v, row, 0, pl_tip, sizeof(pl_tip));
+            }
             char nk[32];
             cstr_fmt(nk, sizeof(nk), "pn_%d", r);
             UIWidget *nb = ui_button(app, nk, "%s%s",
@@ -251,7 +260,9 @@ static void mp_draw_playlist(App *app, AppState *st, MpFrame *f) {
                       : row->is_playing ? play_fg
                                         : f->th->text;
             nb->color_hot = nb->color;
-            if (has_pl_tip) ui_tooltip(app, nb, "%s", pl_tip);
+            if (has_pl_tip && f->mx < (f32)(pl_song_x0 + pl_name_w + COL_DIV_W)) {
+                ui_tooltip(app, nb, "%s", pl_tip);
+            }
             if (f->modal_open) nb->flags |= UI_DISABLED;
             UISignal nsig = ui_signal(app, nb);
 
@@ -284,7 +295,9 @@ static void mp_draw_playlist(App *app, AppState *st, MpFrame *f) {
                       : row->is_playing ? play_fg
                                         : f->th->text_muted;
             ll->color_hot = ll->color;
-            if (has_pl_tip) ui_tooltip(app, ll, "%s", pl_tip);
+            if (has_pl_tip && f->mx >= (f32)(pl_song_x0 + pl_name_w)) {
+                ui_tooltip(app, ll, "%s", pl_tip);
+            }
             if (f->modal_open) ll->flags |= UI_DISABLED;
             UISignal lsig = ui_signal(app, ll);
 
@@ -309,9 +322,9 @@ static void mp_draw_playlist(App *app, AppState *st, MpFrame *f) {
                 st->active_list = 1;
                 if (f->shift_held) {
                     st->drag_mode = DRAG_PAINT_REMOVE;
-                    st->paint_rm_base = (i32)f->v->pl_offset + pl_win_base;
-                    st->paint_rm_start = r;
-                    st->paint_last_row = r;
+                    st->paint_rm_base = 0;
+                    st->paint_rm_start = (i32)pidx;
+                    st->paint_last_row = (i32)pidx;
                 } else {
                     st->drag_mode = DRAG_PL_REORDER;
                     st->pl_drag_from = (i32)pidx;
@@ -321,7 +334,7 @@ static void mp_draw_playlist(App *app, AppState *st, MpFrame *f) {
             }
             if (st->drag_mode == DRAG_PAINT_REMOVE && f->lheld &&
                 (rsig.hovered || row_hov || nsig.hovered || lsig.hovered)) {
-                st->paint_last_row = r;
+                st->paint_last_row = (i32)pidx;
             }
             if (st->drag_mode == DRAG_PL_REORDER && f->lheld && (row_hov || nsig.hovered || lsig.hovered) &&
                 st->pl_drag_from >= 0 && st->pl_drag_from != (i32)pidx) {

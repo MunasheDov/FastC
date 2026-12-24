@@ -19,8 +19,9 @@ typedef struct {
     float drag_start_val;
     float drag_start_val2;
     float scrub_preview_sec;
-    float crop_preview_start;
+    f32 crop_preview_start;
     float crop_preview_end;
+    u64 drag_track_hash;
     int media_undo_cursor;
     int synced_undo_cursor;
     int last_host_undo_cursor;

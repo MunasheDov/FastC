@@ -1,13 +1,44 @@
 #include "media_internal.h"
+#include "fastc.h"
 
 /* Keep g_media in .bss (zero-initialized on disk; saves ~122 KiB from .data in standalone builds). */
 MediaRuntime g_media;
 
-void media_bump_view_rev(void) {
+void media_bump_view_rev_ex(b32 allow_wake_minimized) {
     if (!g_media.view) return;
     u32 r = __atomic_load_n(&g_media.view->revision, __ATOMIC_RELAXED) + 1u;
     if (r == 0u) r = 1u;
     __atomic_store_n(&g_media.view->revision, r, __ATOMIC_RELEASE);
+    void (*wake)(void) = __atomic_load_n(&g_media.wake_fn, __ATOMIC_ACQUIRE);
+    if (wake && (allow_wake_minimized || !__atomic_load_n(&g_media.ui_minimized, __ATOMIC_RELAXED))) {
+        wake();
+    }
+}
+
+void media_bump_view_rev(void) {
+    media_bump_view_rev_ex(1);
+}
+
+i32 media_default_theme_id(void) {
+    return os_prefers_light_theme() ? (i32)UI_THEME_PAPER_LIGHT : (i32)UI_THEME_SLATE_DARK;
+}
+
+void media_set_wake_fn(void (*fn)(void)) {
+    __atomic_store_n(&g_media.wake_fn, fn, __ATOMIC_RELEASE);
+}
+
+void media_sync_os_theme(void) {
+    if (!g_media.initialized || !g_media.mu) return;
+    i32 want = media_default_theme_id();
+    b32 changed = 0;
+    os_mutex_lock(g_media.mu);
+    if (!g_media.theme_explicit && g_media.theme_id != want) {
+        g_media.theme_id = want;
+        if (g_media.view) g_media.view->theme_id = want;
+        changed = 1;
+    }
+    os_mutex_unlock(g_media.mu);
+    if (changed) media_bump_view_rev();
 }
 
 void media_set_toast_locked(u32 kind, const char *text, const char *badge,
@@ -155,9 +186,8 @@ void media_publish_view_locked(void) {
         } else {
             r->track_id = 0xFFFFFFFFu;
             r->missing = 1u;
-            const char *sl = pe->relpath ? cstr_find_last_char(pe->relpath, '/') : NULL;
-            const char *bn = (sl && sl[1]) ? (sl + 1) : (pe->relpath ? pe->relpath : "(missing)");
-            s8_copy_z(s8_from_cstr(bn), r->name, sizeof(r->name));
+            const char *bn = (pe->relpath && pe->relpath[0]) ? media_basename(pe->relpath) : "(missing)";
+            s8_copy_z(s8_from_cstr(bn[0] ? bn : "(missing)"), r->name, sizeof(r->name));
         }
         r->in_playlist = 1;
         r->is_playing = (g_media.play_source == MEDIA_SOURCE_PLAYLIST &&
@@ -177,9 +207,6 @@ void media_set_app_name(const char *app_name) {
     int need_load = changed || !g_media.state_loaded;
     if (need_load) {
         media_load_persisted_state_locked(saved_dir, sizeof(saved_dir));
-        b32 sf_healed = 0;
-        media_sf_discover_and_heal_locked(&sf_healed);
-        if (sf_healed) media_persist_state_locked();
         media_rebind_playlist_ids_locked();
         media_rebuild_filtered_sorted_locked();
         media_init_undo_baseline_locked();
@@ -189,6 +216,7 @@ void media_set_app_name(const char *app_name) {
     if (need_load) {
         char env_dir[MEDIA_PATH_MAX] = "";
         char def_dir[MEDIA_PATH_MAX] = "";
+        b32 started_dir = 0;
         if (os_env_get("MUSICPLAYER_DIR", env_dir, sizeof(env_dir)) && env_dir[0]) {
             if (saved_dir[0] && !media_path_eq(saved_dir, env_dir)) {
                 os_mutex_lock(g_media.mu);
@@ -197,10 +225,20 @@ void media_set_app_name(const char *app_name) {
                 os_mutex_unlock(g_media.mu);
             }
             media_set_dir(env_dir);
+            started_dir = 1;
         } else if (saved_dir[0]) {
             media_set_dir(saved_dir);
+            started_dir = 1;
         } else if (os_music_dir(def_dir, sizeof(def_dir)) && def_dir[0]) {
             media_set_dir(def_dir);
+            started_dir = 1;
+        }
+        if (!started_dir) {
+            os_mutex_lock(g_media.mu);
+            b32 sf_healed = 0;
+            media_sf_discover_and_heal_locked(&sf_healed);
+            media_publish_view_locked();
+            os_mutex_unlock(g_media.mu);
         }
     }
 }
@@ -218,7 +256,7 @@ void media_set_playlist_rect(i32 x, i32 y, i32 w, i32 h) {
 void media_set_sort(u32 sort_col, b32 sort_desc) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
-    g_media.sort_col = Min(sort_col, (u32)MEDIA_SORT_CUSTOM);
+    g_media.sort_col = Min(sort_col, (u32)MEDIA_SORT_TAG_NAME);
     g_media.sort_desc = sort_desc ? 1 : 0;
     media_rebuild_filtered_sorted_locked();
     if (g_media.shuffle && g_media.play_source == MEDIA_SOURCE_LIBRARY) {
@@ -276,6 +314,7 @@ void media_set_theme_id(i32 theme_id) {
     if (!g_media.initialized) return;
     os_mutex_lock(g_media.mu);
     g_media.theme_id = Clamp(0, theme_id, 64);
+    g_media.theme_explicit = 1;
     if (g_media.view) g_media.view->theme_id = g_media.theme_id;
     media_persist_state_locked();
     os_mutex_unlock(g_media.mu);
@@ -285,18 +324,7 @@ void media_set_theme_id(i32 theme_id) {
 void media_set_lang(const char *code) {
     if (!g_media.initialized) return;
     char clean[16];
-    u32 n = 0u;
-    if (code) {
-        for (u32 i = 0u; code[i] && n + 1u < sizeof(clean); ++i) {
-            u8 ch = (u8)code[i];
-            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
-                clean[n++] = (char)ascii_lower(ch);
-            }
-        }
-    }
-    clean[n] = '\0';
-    if (n == 0u) s8_copy_z(s8_lit("en"), clean, sizeof(clean));
+    media_sanitize_lang(code, clean);
     os_mutex_lock(g_media.mu);
     if (!g_media.lang_explicit || !cstr_eq(g_media.lang_code, clean)) {
         s8_copy_z(s8_from_cstr(clean), g_media.lang_code, sizeof(g_media.lang_code));
@@ -432,8 +460,8 @@ void media_playlist_add_lib_row(u32 filtered_idx) {
     os_mutex_lock(g_media.mu);
     if (filtered_idx < g_media.filtered_count) {
         u32 tid = g_media.filtered[filtered_idx];
-        /* Avoid duplicate adds during a single paint drag stroke (O(1) cached membership). */
-        if (!g_media.tracks[tid].in_playlist) {
+        /* Avoid duplicate adds during a single paint drag stroke (O(1) cached membership) and reject missing tracks. */
+        if (!g_media.tracks[tid].missing && !g_media.tracks[tid].in_playlist) {
             media_ensure_track_hash_locked(tid);
             const TrackItem *t = &g_media.tracks[tid];
             u32 new_pl_idx = g_media.playlist_count;
@@ -601,7 +629,7 @@ void media_sync_undo_cursor(i32 target_cursor) {
         }
         if (match_idx < 0) {
             if (best_le_idx >= 0) match_idx = best_le_idx;
-            else if (target_cursor <= 0) match_idx = 0;
+            else match_idx = 0; /* ring-buffer evicted earlier snapshots; clamp to oldest retained */
         }
         if (match_idx >= 0 && match_idx != g_media.undo_cursor) {
             media_restore_undo_snap_locked(match_idx);
@@ -739,24 +767,30 @@ void media_remove_external_lib_row(u32 filtered_idx) {
     }
 
     char removed_name[MEDIA_NAME_MAX];
-    char removed_rel[MEDIA_PATH_MAX];
+    char removed_rel[OS_PATH_MAX];
     s8_copy_z(s8_from_cstr(t->name ? t->name : ""), removed_name, sizeof(removed_name));
     s8_copy_z(s8_from_cstr(t->relpath ? t->relpath : ""), removed_rel, sizeof(removed_rel));
     f32 removed_dur = t->duration_sec;
+
+    u8 snap_kind = MEDIA_SNAP_STRUCTURAL;
+    if (g_media.active_track_id == (i32)tid && g_media.undo_group_depth == 0) {
+        media_stamp_live_playback_on_current_snap_locked();
+    }
 
     media_remove_ext_path_locked(removed_rel);
 
     /* Remove any playlist references to this removed external track. */
     u32 pw = 0u;
-    i32 next_pl_playing = g_media.playlist_playing_idx;
+    i32 orig_pl_playing = g_media.playlist_playing_idx;
+    i32 next_pl_playing = orig_pl_playing;
     for (u32 i = 0u; i < g_media.playlist_count; ++i) {
         b32 match = (g_media.playlist[i].track_id == (i32)tid) ||
                     (g_media.playlist[i].relpath && removed_rel[0] &&
                      media_path_eq(g_media.playlist[i].relpath, removed_rel));
         if (match) {
             os_mem_free(g_media.playlist[i].relpath);
-            if ((i32)i == g_media.playlist_playing_idx) next_pl_playing = -1;
-            else if ((i32)i < g_media.playlist_playing_idx && next_pl_playing > 0) next_pl_playing--;
+            if ((i32)i == orig_pl_playing) next_pl_playing = -1;
+            else if (orig_pl_playing >= 0 && (i32)i < orig_pl_playing) next_pl_playing--;
         } else {
             if (pw != i) g_media.playlist[pw] = g_media.playlist[i];
             pw++;
@@ -765,7 +799,6 @@ void media_remove_external_lib_row(u32 filtered_idx) {
     g_media.playlist_count = pw;
     g_media.playlist_playing_idx = next_pl_playing;
 
-    u8 snap_kind = MEDIA_SNAP_STRUCTURAL;
     if (g_media.active_track_id == (i32)tid) {
         snap_kind = MEDIA_SNAP_PLAYBACK;
         g_media.active_track_id = -1;
@@ -794,6 +827,7 @@ void media_remove_external_lib_row(u32 filtered_idx) {
         g_media.tracks[i - 1u] = g_media.tracks[i];
     }
     g_media.track_count--;
+    g_media.tracks_layout_gen++;
     g_media.library_total_sec -= (f64)removed_dur;
     if (g_media.library_total_sec < 0.0) g_media.library_total_sec = 0.0;
 
@@ -877,7 +911,8 @@ int media_init(int headless) {
     g_media.virtual_clock = headless && os_env_get("FASTC_TEST_CLOCK", mode, sizeof mode) && cstr_eq(mode, "1");
     g_media.volume = 0.65f;
     g_media.font_px = 14.0f;
-    g_media.theme_id = 0;
+    g_media.theme_id = media_default_theme_id();
+    g_media.theme_explicit = 0;
     os_default_lang(g_media.lang_code, sizeof(g_media.lang_code));
     g_media.lang_explicit = 0;
     g_media.normalize = 0;
@@ -931,7 +966,42 @@ int media_init(int headless) {
     g_media.cv = os_cond_create();
     if (g_media.virtual_clock) g_media.clock_done = os_cond_create();
     g_media.scanner = os_worker_create("MediaScan", sizeof(MediaScanReq), media_scan_job, NULL);
+    g_media.verifier = os_worker_create("MediaVerify", sizeof(MediaScanReq), media_verify_job, NULL);
     g_media.analyzer = os_worker_create("MediaAnalyze", sizeof(MediaAnalyzeReq), media_analyze_job, NULL);
+    if (!g_media.mu || !g_media.cv || (g_media.virtual_clock && !g_media.clock_done) ||
+        !g_media.scanner || !g_media.verifier || !g_media.analyzer) {
+        if (g_media.verifier) {
+            os_worker_destroy(g_media.verifier);
+            g_media.verifier = NULL;
+        }
+        if (g_media.scanner) {
+            os_worker_destroy(g_media.scanner);
+            g_media.scanner = NULL;
+        }
+        if (g_media.analyzer) {
+            os_worker_destroy(g_media.analyzer);
+            g_media.analyzer = NULL;
+        }
+        if (g_media.clock_done) {
+            os_cond_destroy(g_media.clock_done);
+            g_media.clock_done = NULL;
+        }
+        if (g_media.cv) {
+            os_cond_destroy(g_media.cv);
+            g_media.cv = NULL;
+        }
+        if (g_media.mu) {
+            os_mutex_destroy(g_media.mu);
+            g_media.mu = NULL;
+        }
+        os_shm_unmap(g_media.view, MEDIA_VIEW_MAP_BYTES);
+        g_media.view = NULL;
+        os_fd_close(g_media.shm_ro_fd);
+        os_fd_close(g_media.shm_rw_fd);
+        g_media.shm_ro_fd = g_media.shm_rw_fd = -1;
+        g_media_api.view = NULL;
+        return 0;
+    }
     if (!g_media.headless) {
         g_media.picker_worker = os_worker_create("MediaPicker", sizeof(MediaPickerReq), media_picker_job, NULL);
     }
@@ -945,6 +1015,29 @@ int media_init(int headless) {
 void media_shutdown(void) {
     if (!g_media.initialized) return;
     __atomic_store_n(&g_media.stopping, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&g_media.analyze_gen, 1u, __ATOMIC_ACQ_REL);
+    __atomic_add_fetch(&g_media.scan_gen, 1u, __ATOMIC_ACQ_REL);
+    /* 1. Stop and join play_thread FIRST before destroying analyzer/scanner workers. */
+    if (g_media.mu && g_media.cv) {
+        os_mutex_lock(g_media.mu);
+        g_media.stopping = 1;
+        os_cond_broadcast(g_media.cv);
+        if (g_media.clock_done) os_cond_broadcast(g_media.clock_done);
+        os_mutex_unlock(g_media.mu);
+    }
+    if (g_media.play_thread) {
+        os_thread_join(g_media.play_thread);
+        g_media.play_thread = NULL;
+    }
+    /* 2. Destroy picker_worker BEFORE scanner/verifier/analyzer (picker completion submits to scanner). */
+    if (g_media.picker_worker) {
+        os_worker_destroy(g_media.picker_worker);
+        g_media.picker_worker = NULL;
+    }
+    if (g_media.verifier) {
+        os_worker_destroy(g_media.verifier);
+        g_media.verifier = NULL;
+    }
     if (g_media.scanner) {
         os_worker_destroy(g_media.scanner);
         g_media.scanner = NULL;
@@ -952,18 +1045,6 @@ void media_shutdown(void) {
     if (g_media.analyzer) {
         os_worker_destroy(g_media.analyzer);
         g_media.analyzer = NULL;
-    }
-    if (g_media.picker_worker) {
-        os_worker_destroy(g_media.picker_worker);
-        g_media.picker_worker = NULL;
-    }
-    os_mutex_lock(g_media.mu);
-    g_media.stopping = 1;
-    os_cond_broadcast(g_media.cv);
-    os_mutex_unlock(g_media.mu);
-    if (g_media.play_thread) {
-        os_thread_join(g_media.play_thread);
-        g_media.play_thread = NULL;
     }
     if (g_media.app_name[0] && (g_media.state_loaded || g_media.track_count > 0u ||
                                 (g_media.view && g_media.view->music_dir[0]))) {
@@ -1006,8 +1087,11 @@ void media_shutdown(void) {
 
     if (g_media.cv) {
         os_cond_destroy(g_media.cv);
-        if (g_media.clock_done) os_cond_destroy(g_media.clock_done);
         g_media.cv = NULL;
+    }
+    if (g_media.clock_done) {
+        os_cond_destroy(g_media.clock_done);
+        g_media.clock_done = NULL;
     }
     if (g_media.mu) {
         os_mutex_destroy(g_media.mu);
@@ -1052,15 +1136,17 @@ int media_needs_redraw(void) {
 }
 
 int media_needs_minimized_sync(void) {
-    if (!g_media.initialized || !g_media.view) return 0;
+    if (!g_media.initialized || !g_media.view || !g_media.mu) return 0;
+    os_mutex_lock(g_media.mu);
     const MediaView *v = g_media.view;
-    u64 sig = FNV1A_64_OFFSET;
     u32 flags = (v->has_track ? 1u : 0u)
               | (v->playing ? 2u : 0u)
               | (v->paused ? 4u : 0u)
               | (v->playlist_count > 0u ? 8u : 0u)
               | (v->filtered_tracks > 0u ? 16u : 0u);
     u64 th = v->track_hash;
+    os_mutex_unlock(g_media.mu);
+    u64 sig = FNV1A_64_OFFSET;
     sig = fnv1a_bytes(sig, &flags, sizeof(flags));
     sig = fnv1a_bytes(sig, &th, sizeof(th));
     if (sig != g_media.last_min_sig) {

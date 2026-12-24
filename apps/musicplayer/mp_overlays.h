@@ -146,8 +146,8 @@ internal void mp_draw_drag_hover_overlay(App *app, DrawRect bounds, void *raw) {
 
     i32 act_x = bounds.x + 8;
     i32 act_y = bounds.y + 8;
-    i32 act_w = Max(160, bounds.w - 16);
-    i32 act_h = Max(120, bounds.h - 16);
+    i32 act_w = Max(40, bounds.w - 16);
+    i32 act_h = Max(40, bounds.h - 16);
 
     if (d->full_window) {
         app_rect(app, (f32)act_x, (f32)act_y, (f32)act_w, (f32)act_h, active_tint);
@@ -155,12 +155,12 @@ internal void mp_draw_drag_hover_overlay(App *app, DrawRect bounds, void *raw) {
     } else {
         i32 lx = d->lib_x + 6;
         i32 ly = d->lib_y + 6;
-        i32 lw = Max(120, d->lib_w - 12);
-        i32 lh = Max(100, d->lib_h - 12);
+        i32 lw = Max(40, d->lib_w - 12);
+        i32 lh = Max(40, d->lib_h - 12);
         i32 px = d->pl_x + 6;
         i32 py = d->pl_y + 6;
-        i32 pw = Max(120, d->pl_w - 12);
-        i32 ph = Max(100, d->pl_h - 12);
+        i32 pw = Max(40, d->pl_w - 12);
+        i32 ph = Max(40, d->pl_h - 12);
 
         if (d->on_playlist) {
             act_x = px;
@@ -210,7 +210,9 @@ internal void mp_draw_drag_hover_overlay(App *app, DrawRect bounds, void *raw) {
     if (d->line2[0]) nlines++;
     if (d->line3[0]) nlines++;
     i32 line_step = Max(20, (i32)(base_fpx * 1.55f));
-    i32 cw = Clamp(220, act_w - 36, d->full_window ? 520 : 450);
+    i32 max_cw = Max(40, act_w - 16);
+    i32 cw = Clamp(Min(220, max_cw), act_w - 36, d->full_window ? 520 : 450);
+    if (cw > max_cw) cw = max_cw;
     i32 ch = Min(act_h - 20, 26 + nlines * line_step + 12);
     if (ch < 74) ch = Min(act_h - 8, 74);
     i32 cx = act_x + (act_w - cw) / 2;

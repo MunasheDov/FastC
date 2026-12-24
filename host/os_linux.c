@@ -28,6 +28,7 @@ extern void fastc_prof_flush(void) __attribute__((weak));
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -36,6 +37,7 @@ extern void fastc_prof_flush(void) __attribute__((weak));
 #include <linux/falloc.h>
 #include <sys/inotify.h>
 #include <sys/syscall.h>
+#include <sys/sysmacros.h>
 #include <ucontext.h>
 #elif defined(__FreeBSD__)
 #include <sys/sysctl.h>
@@ -787,7 +789,7 @@ b32 os_dir_next_stat(OsDir *dir, char *name_out, usize name_cap, OsStat *out_sta
                     out_stat->is_executable = (S_ISREG(stx.stx_mode) && (stx.stx_mode & 0111)) ? 1 : 0;
                     out_stat->owned_by_user = (stx.stx_uid == geteuid()) ? 1 : 0;
                     out_stat->size = (u64)stx.stx_size;
-                    out_stat->dev = ((u64)stx.stx_dev_major << 32) | (u64)stx.stx_dev_minor;
+                    out_stat->dev = (u64)makedev(stx.stx_dev_major, stx.stx_dev_minor);
                     out_stat->ino = (u64)stx.stx_ino;
                     out_stat->mtime_sec = (i64)stx.stx_mtime.tv_sec;
                     out_stat->mtime_nsec = (i64)stx.stx_mtime.tv_nsec;
@@ -2349,6 +2351,10 @@ OsLocalConn *os_local_connect(const char *socket_path, char *err_buf, usize err_
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "%s", strerror(errno));
         return NULL;
     }
+    struct timeval snd_tv;
+    snd_tv.tv_sec = 2;
+    snd_tv.tv_usec = 0;
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &snd_tv, sizeof(snd_tv));
     memcpy(address.sun_path, socket_path, path_len + 1);
     if (connect(fd, (struct sockaddr *)&address, sizeof(address)) != 0) {
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "%s", strerror(errno));
@@ -2402,6 +2408,7 @@ struct OsInstanceServer {
     OsLocalServer *local;
     int            lock_fd;
     OsLocalConn   *client;
+    u64            client_since_ns;
     u8             len_hdr[4];
     u32            len_have;
     u32            msg_len;
@@ -2426,13 +2433,32 @@ static b32 instance_paths(const char *app_name, char *sock_path, usize sock_cap,
                           char *lock_path, usize lock_cap) {
     char slug[64];
     if (!instance_slug(app_name, slug, sizeof(slug))) return 0;
-    char dir[OS_PATH_MAX];
-    if (!os_app_data_dir(slug, dir, sizeof(dir))) return 0;
-    usize sn = cstr_fmt(sock_path, sock_cap, "%s/instance.sock", dir);
-    usize ln = cstr_fmt(lock_path, lock_cap, "%s/instance.lock", dir);
-    if (sn == 0 || sn >= sock_cap || ln == 0 || ln >= lock_cap) return 0;
     struct sockaddr_un address;
-    return sn < sizeof(address.sun_path);
+    usize max_sock = sizeof(address.sun_path);
+    if (sock_cap < max_sock) max_sock = sock_cap;
+
+    char dir[OS_PATH_MAX];
+    if (os_app_data_dir(slug, dir, sizeof(dir))) {
+        usize sn = (usize)cstr_fmt(sock_path, sock_cap, "%s/instance.sock", dir);
+        usize ln = (usize)cstr_fmt(lock_path, lock_cap, "%s/instance.lock", dir);
+        if (sn > 0 && sn < max_sock && ln > 0 && ln < lock_cap) return 1;
+    }
+
+    const char *rt_dir = getenv("XDG_RUNTIME_DIR");
+    if (rt_dir && rt_dir[0] == '/') {
+        char rt_clean[OS_PATH_MAX];
+        s8_copy_z(s8_from_cstr(rt_dir), rt_clean, sizeof(rt_clean));
+        usize rn = (usize)cstr_len(rt_clean);
+        while (rn > 1 && rt_clean[rn - 1] == '/') rt_clean[--rn] = '\0';
+        usize sn = (usize)cstr_fmt(sock_path, sock_cap, "%s/fastc-%s.sock", rt_clean, slug);
+        usize ln = (usize)cstr_fmt(lock_path, lock_cap, "%s/fastc-%s.lock", rt_clean, slug);
+        if (sn > 0 && sn < max_sock && ln > 0 && ln < lock_cap) return 1;
+    }
+
+    u64 uid = (u64)geteuid();
+    usize sn = (usize)cstr_fmt(sock_path, sock_cap, "/tmp/fastc-%llu-%s.sock", uid, slug);
+    usize ln = (usize)cstr_fmt(lock_path, lock_cap, "/tmp/fastc-%llu-%s.lock", uid, slug);
+    return sn > 0 && sn < max_sock && ln > 0 && ln < lock_cap;
 }
 
 static void instance_put_len(u8 *dst, u32 len) {
@@ -2482,6 +2508,7 @@ static void instance_client_reset(OsInstanceServer *srv) {
         os_local_close(srv->client);
         srv->client = NULL;
     }
+    srv->client_since_ns = 0;
     srv->len_have = 0;
     srv->msg_len = 0;
     srv->msg_got = 0;
@@ -2553,9 +2580,14 @@ isize os_instance_server_poll(OsInstanceServer *srv, void *buf, usize cap) {
             OsLocalConn *conn = os_local_server_accept(srv->local, 0);
             if (!conn) return 0;
             srv->client = conn;
+            srv->client_since_ns = os_now_ns();
             srv->len_have = 0;
             srv->msg_len = 0;
             srv->msg_got = 0;
+        } else if (srv->client_since_ns != 0 &&
+                   (os_now_ns() - srv->client_since_ns) >= 1500000000ull) {
+            instance_client_reset(srv);
+            continue;
         }
         int fd = srv->client->fd;
         if (srv->len_have < 4) {
@@ -3236,6 +3268,27 @@ f32 os_system_scroll_lines(void) {
         }
     }
     return 3.0f;
+}
+
+b32 os_prefers_light_theme(void) {
+    const char *env = getenv("FASTC_OS_THEME");
+    if (env && env[0]) {
+        if (cstr_eq_nocase(env, "light")) return 1;
+        if (cstr_eq_nocase(env, "dark")) return 0;
+    }
+    const char *gtk = getenv("GTK_THEME");
+    if (gtk && gtk[0]) {
+        s8 g = s8_from_cstr(gtk);
+        if (g.len >= 6) {
+            s8 tail6 = s8_from_parts(g.data + (g.len - 6), 6);
+            if (s8_eq_nocase(tail6, s8_lit(":light")) || s8_eq_nocase(tail6, s8_lit("-light"))) return 1;
+        }
+        if (g.len >= 5) {
+            s8 tail5 = s8_from_parts(g.data + (g.len - 5), 5);
+            if (s8_eq_nocase(tail5, s8_lit(":dark")) || s8_eq_nocase(tail5, s8_lit("-dark"))) return 0;
+        }
+    }
+    return 0;
 }
 
 /* --- Crypto Randomness, Atomic Update File/PID Helpers --- */
@@ -4862,4 +4915,8 @@ b32 os_reveal_file(const char *path) {
         return pid > 0 ? 1 : 0;
     }
     return 0;
+}
+
+void os_notify_file_changed(const char *path) {
+    (void)path;
 }

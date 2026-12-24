@@ -95,7 +95,7 @@ internal MpScrollResult mp_scroll_panel(App *app, AppState *st,
 internal void mp_open_song_menu(AppState *st, const MediaAPI *m, const MediaView *v,
                                 const MediaRow *row, i32 mx, i32 my) {
     if (!st || !row) return;
-    st->col_menu_open = 0;
+    mp_dismiss_menus_and_previews(st);
     mp_ctx_snapshot(st, m, v, row);
     st->song_menu_open = 1;
     st->song_menu_just_opened = 1;
@@ -202,7 +202,7 @@ internal b32 mp_draw_song_menu(App *app, AppState *st, const MediaAPI *m, b32 ju
 
     UIWidget *det_btn = mp_song_menu_button(app, "mp_ctx_details", det_lbl, row_h);
     if (ui_clicked(app, det_btn)) {
-        st->song_menu_open = 0;
+        mp_dismiss_menus_and_previews(st);
         st->modal = MODAL_DETAILS;
         st->details_scroll_px = 0.0f;
         st->details_scroll_target = 0.0f;
@@ -229,15 +229,9 @@ internal b32 mp_ctx_extra_tag_next(const char **cursor, char *key_out, usize key
     const char *eq = cstr_find_char(p, '=');
     b32 ok = 0;
     if (eq && eq > p && eq < end) {
-        usize kl = (usize)(eq - p);
-        if (kl >= key_cap) kl = key_cap - 1u;
-        MemoryCopy(key_out, p, kl);
-        key_out[kl] = '\0';
+        mp_copy_utf8_trunc_n(p, (usize)(eq - p), key_out, key_cap);
         const char *vs = eq + 1;
-        usize vl = (usize)(end - vs);
-        if (vl >= val_cap) vl = val_cap - 1u;
-        MemoryCopy(val_out, vs, vl);
-        val_out[vl] = '\0';
+        mp_copy_utf8_trunc_n(vs, (usize)(end - vs), val_out, val_cap);
         ok = 1;
     }
     *cursor = sep ? (sep + 1) : NULL;
@@ -397,6 +391,7 @@ internal b32 mp_draw_details_modal(App *app, AppState *st, const MediaAPI *m, co
 
     b32 details_open = 1;
     if (!ui_modal_begin(app, "mp_m_details", (f32)mw, (f32)mh, mp_t(st, MP_STR_CTX_DETAILS), &details_open)) {
+        mp_dismiss_menus_and_previews(st);
         st->modal = MODAL_NONE;
         if (st->drag_mode == DRAG_DETAILS_SB) st->drag_mode = DRAG_NONE;
         ui_focus(app, NULL);
@@ -406,6 +401,7 @@ internal b32 mp_draw_details_modal(App *app, AppState *st, const MediaAPI *m, co
     if (mp_back_pressed(app)) {
         ui_modal_end(app);
         ui_pop_font_px(app);
+        mp_dismiss_menus_and_previews(st);
         st->modal = MODAL_NONE;
         if (st->drag_mode == DRAG_DETAILS_SB) st->drag_mode = DRAG_NONE;
         ui_focus(app, NULL);
@@ -539,6 +535,7 @@ internal b32 mp_draw_details_modal(App *app, AppState *st, const MediaAPI *m, co
     ui_modal_end(app);
     ui_pop_font_px(app);
     if (!details_open && st->modal == MODAL_DETAILS) {
+        mp_dismiss_menus_and_previews(st);
         st->modal = MODAL_NONE;
         if (st->drag_mode == DRAG_DETAILS_SB) st->drag_mode = DRAG_NONE;
         ui_focus(app, NULL);

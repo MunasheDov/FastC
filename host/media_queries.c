@@ -54,13 +54,14 @@ void media_format_expected_path(const MediaView *v, const MediaRow *row, char *o
     if (!row || !row->relpath[0]) return;
     const char *rp = row->relpath;
     b32 is_abs = (rp[0] == '/') ||
+                 (rp[0] == '\\' && rp[1] == '\\') ||
                  (((rp[0] >= 'A' && rp[0] <= 'Z') || (rp[0] >= 'a' && rp[0] <= 'z')) &&
                   rp[1] == ':' && (rp[2] == '/' || rp[2] == '\\'));
     if (is_abs || !v || !v->music_dir[0]) {
         s8_copy_z(s8_from_cstr(rp), out, cap);
     } else {
         usize mlen = (usize)cstr_len(v->music_dir);
-        if (v->music_dir[mlen - 1] == '/') {
+        if (mlen > 0u && (v->music_dir[mlen - 1] == '/' || v->music_dir[mlen - 1] == '\\')) {
             cstr_fmt(out, cap, "%s%s", v->music_dir, rp);
         } else {
             cstr_fmt(out, cap, "%s/%s", v->music_dir, rp);
@@ -89,6 +90,7 @@ internal i32 media_fuzzy_single_score(const char *hay, const char *needle, usize
         }
     }
     i32 best = -1;
+    u32 attempts = 0u;
     for (usize start = 0; start < hlen; ++start) {
         if (ascii_lower((u8)hay[start]) != ascii_lower((u8)needle[0])) continue;
         if (start > 0u && !media_is_word_sep((u8)hay[start - 1u]) &&
@@ -96,6 +98,7 @@ internal i32 media_fuzzy_single_score(const char *hay, const char *needle, usize
             best >= 0) {
             continue;
         }
+        if (++attempts > 64u) break;
         usize hi = start;
         usize ni = 0u;
         usize prev = start;

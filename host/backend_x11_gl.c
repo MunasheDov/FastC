@@ -3118,6 +3118,9 @@ int backend_get_window_geometry(WindowGeometry *out) {
     return 1;
 }
 
+static OsWake *g_backend_wake = NULL;
+static volatile i32 g_backend_wake_pending = 0;
+
 /* ---- Backend Lifecycle & Event Pump ---- */
 int backend_init(int headless, int win_w, int win_h) {
     g_headless = headless;
@@ -3126,6 +3129,7 @@ int backend_init(int headless, int win_w, int win_h) {
     g_phys_h = win_h;
     g_desired_w = g_desired_h = 0;
     g_suppress_initial_app_resize = g_rt.sup.win_geometry_restored ? 1 : 0;
+    __atomic_store_n(&g_backend_wake_pending, 0, __ATOMIC_RELEASE);
     memset(&g_win_geom, 0, sizeof(g_win_geom));
     g_win_geom = g_rt.sup.win_geom;
     if (g_win_geom.w < HOST_WIN_MIN_W) g_win_geom.w = win_w >= HOST_WIN_MIN_W ? win_w : 1280;
@@ -3134,14 +3138,25 @@ int backend_init(int headless, int win_w, int win_h) {
         init_fonts();
         return 1;
     }
+    if (!g_backend_wake) g_backend_wake = os_wake_create();
 
     if (!x11_load()) {
         fprintf(stderr, "host: libX11.so.6 unavailable (use --headless if no display)\n");
+        if (g_backend_wake) {
+            OsWake *w = __atomic_exchange_n(&g_backend_wake, NULL, __ATOMIC_ACQ_REL);
+            os_wake_destroy(w);
+        }
+        __atomic_store_n(&g_backend_wake_pending, 0, __ATOMIC_RELEASE);
         return 0;
     }
     g_dpy = XOpenDisplay(NULL);
     if (!g_dpy) {
         fprintf(stderr, "host: XOpenDisplay failed (use --headless if no display)\n");
+        if (g_backend_wake) {
+            OsWake *w = __atomic_exchange_n(&g_backend_wake, NULL, __ATOMIC_ACQ_REL);
+            os_wake_destroy(w);
+        }
+        __atomic_store_n(&g_backend_wake_pending, 0, __ATOMIC_RELEASE);
         return 0;
     }
     XSetErrorHandler(x11_error_handler);
@@ -3553,12 +3568,36 @@ void backend_shutdown(void) {
         free(g_ttf_mono_buf);
     }
     free(g_ttf_reg_buf);
+    if (g_backend_wake) {
+        OsWake *w = __atomic_exchange_n(&g_backend_wake, NULL, __ATOMIC_ACQ_REL);
+        os_wake_destroy(w);
+    }
+    __atomic_store_n(&g_backend_wake_pending, 0, __ATOMIC_RELEASE);
     memset(g_fonts, 0, sizeof(g_fonts));
     g_ttf_reg_buf = g_ttf_med_buf = g_ttf_bold_buf = g_ttf_mono_buf = NULL;
 }
 
 int backend_event_fd(void) {
     return (!g_headless && g_dpy) ? ConnectionNumber(g_dpy) : -1;
+}
+
+i32 backend_wake_fd(void) {
+    OsWake *w = __atomic_load_n(&g_backend_wake, __ATOMIC_ACQUIRE);
+    return (!g_headless && w) ? os_wake_fd(w) : -1;
+}
+
+void backend_wake(void) {
+    if (g_headless) return;
+    OsWake *w = __atomic_load_n(&g_backend_wake, __ATOMIC_ACQUIRE);
+    if (!w) return;
+    if (__atomic_exchange_n(&g_backend_wake_pending, 1, __ATOMIC_ACQ_REL) == 0) {
+        os_wake_signal(w);
+    }
+}
+
+void backend_set_live_repaint(void (*fn)(void *ctx), void *ctx) {
+    (void)fn;
+    (void)ctx;
 }
 
 void backend_wait_events(int timeout_ms) {
@@ -3568,8 +3607,17 @@ void backend_wait_events(int timeout_ms) {
         return;
     }
     if (XPending(g_dpy)) return;
-    i32 fd = ConnectionNumber(g_dpy);
-    os_poll_fds(&fd, 1, timeout_ms);
+    i32 fds[2];
+    i32 nfds = 0;
+    fds[nfds++] = ConnectionNumber(g_dpy);
+    i32 wfd = backend_wake_fd();
+    if (wfd >= 0) fds[nfds++] = wfd;
+    os_poll_fds(fds, nfds, timeout_ms);
+    OsWake *w = __atomic_load_n(&g_backend_wake, __ATOMIC_ACQUIRE);
+    if (w) {
+        os_wake_drain(w);
+        __atomic_store_n(&g_backend_wake_pending, 0, __ATOMIC_RELEASE);
+    }
 }
 
 static int backend_mouse_button_index(unsigned int button) {
@@ -3957,6 +4005,11 @@ static void xdnd_receive_drop(const XSelectionEvent *ev) {
 
 void backend_pump_events(void) {
     if (g_headless || !g_dpy) return;
+    OsWake *w = __atomic_load_n(&g_backend_wake, __ATOMIC_ACQUIRE);
+    if (w) {
+        os_wake_drain(w);
+        __atomic_store_n(&g_backend_wake_pending, 0, __ATOMIC_RELEASE);
+    }
     if (!XPending(g_dpy)) return;
 #ifdef USE_LIBTCC_JIT
     if (launcher_visible()) launch_clear_input();

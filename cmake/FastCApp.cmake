@@ -260,7 +260,13 @@ void fastc_app_draw(App *app, void *state) {
 
     set(_asset_decls "")
     set(_icon_fields "    .icon_blob = NULL,\n    .icon_blob_len = 0u,")
-    if(NOT FASTC_TARGET_PLATFORM STREQUAL "win-x64" AND EXISTS "${_app_dir}/icon_rgba.bin")
+    set(_embed_icon_rgba FALSE)
+    if(EXISTS "${_app_dir}/icon_rgba.bin")
+        if(NOT FASTC_TARGET_PLATFORM STREQUAL "win-x64" OR NOT EXISTS "${_app_dir}/icon.rc")
+            set(_embed_icon_rgba TRUE)
+        endif()
+    endif()
+    if(_embed_icon_rgba)
         file(SIZE "${_app_dir}/icon_rgba.bin" _icon_len)
         fastc_embed_blob("${app_name}" "FASTC_APP_ICON_BLOB" "${_app_dir}/icon_rgba.bin"
                          _icon_asm _icon_decl)
@@ -283,6 +289,8 @@ void fastc_app_draw(App *app, void *state) {
     set(_media_fields
 "    .media_init = NULL,
     .media_shutdown = NULL,
+    .media_set_wake_fn = NULL,
+    .media_sync_os_theme = NULL,
     .media_api = NULL,
     .media_set_dir = NULL,
     .media_needs_redraw = NULL,
@@ -304,6 +312,8 @@ void fastc_app_draw(App *app, void *state) {
         set(_media_decls
 "extern i32             media_init(i32 headless);
 extern void            media_shutdown(void);
+extern void            media_set_wake_fn(void (*fn)(void));
+extern void            media_sync_os_theme(void);
 extern const MediaAPI *media_api(void);
 extern void            media_set_dir(const char *dir_path);
 extern i32             media_needs_redraw(void);
@@ -319,6 +329,8 @@ extern void            media_poll_presence(i32 minimized, i32 focus_gained);
         set(_media_fields
 "    .media_init = media_init,
     .media_shutdown = media_shutdown,
+    .media_set_wake_fn = media_set_wake_fn,
+    .media_sync_os_theme = media_sync_os_theme,
     .media_api = media_api,
     .media_set_dir = media_set_dir,
     .media_needs_redraw = media_needs_redraw,
@@ -343,6 +355,7 @@ extern void            media_poll_presence(i32 minimized, i32 focus_gained);
     .updater_boot_confirm = NULL,
     .updater_init = NULL,
     .updater_shutdown = NULL,
+    .updater_set_wake_fn = NULL,
     .updater_api = NULL,
     .updater_needs_redraw = NULL,")
     if(_use_updater)
@@ -352,6 +365,7 @@ extern void            media_poll_presence(i32 minimized, i32 focus_gained);
     .updater_boot_confirm = updater_boot_confirm,
     .updater_init = updater_init,
     .updater_shutdown = updater_shutdown,
+    .updater_set_wake_fn = updater_set_wake_fn,
     .updater_api = updater_api,
     .updater_needs_redraw = updater_needs_redraw,")
     endif()

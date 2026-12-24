@@ -28,6 +28,8 @@ typedef struct FastCAppMeta {
     u32         has_updater;
     i32             (*media_init)(i32 headless);
     void            (*media_shutdown)(void);
+    void            (*media_set_wake_fn)(void (*fn)(void));
+    void            (*media_sync_os_theme)(void);
     const MediaAPI *(*media_api)(void);
     void            (*media_set_dir)(const char *dir_path);
     i32             (*media_needs_redraw)(void);
@@ -49,6 +51,7 @@ typedef struct FastCAppMeta {
     void              (*updater_boot_confirm)(void);
     b32               (*updater_init)(const UpdaterConfig *cfg);
     void              (*updater_shutdown)(void);
+    void              (*updater_set_wake_fn)(void (*fn)(void));
     const UpdaterAPI *(*updater_api)(void);
     b32               (*updater_needs_redraw)(void);
     u32                has_treemap;

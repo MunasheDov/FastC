@@ -313,6 +313,8 @@ b32         host_poll_drag_hover(b32 *out_active, b32 *out_paths_changed,
                                  const char *const **out_paths, u32 *out_count);
 void        host_note_window_focus(void);
 int         host_take_window_focus(void);
+void        host_note_os_theme_changed(void);
+b32         host_take_os_theme_changed(void);
 void  jit_shutdown_all(void);
 void  jit_asset_cache_clear(void);
 
@@ -441,6 +443,9 @@ int   backend_init(int headless, int win_w, int win_h);
 void  backend_shutdown(void);
 int   backend_get_window_geometry(WindowGeometry *out);
 int   backend_event_fd(void);
+i32   backend_wake_fd(void);
+void  backend_wake(void);
+void  backend_set_live_repaint(void (*fn)(void *ctx), void *ctx);
 int   backend_has_vsync(void);
 int   backend_is_minimized(void);
 void  backend_pump_events(void);

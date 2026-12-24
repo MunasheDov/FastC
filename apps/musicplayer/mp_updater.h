@@ -7,9 +7,18 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
     cstr_fmt(title_buf, sizeof(title_buf), mp_t(st, MP_STR_MODAL_UPD_TITLE),
              (uv && uv->current_version[0]) ? uv->current_version : "0.1.0");
 
+    i32 sw = Max(200, app->input.screen_w);
+    i32 sh = Max(200, app->input.screen_h);
+    i32 mw = Clamp(Min(560, sw - 20), sw - 32, 560);
+    i32 mh = Clamp(Min(380, sh - 20), sh - 24, 380);
+    b32 compact = (mh < 310);
+    f32 row_h = compact ? 22.0f : 28.0f;
+    f32 ctrl_h = compact ? 20.0f : 26.0f;
+
     b32 upd_open = 1;
     ui_push_font_px(app, 14.0f);
-    if (!ui_modal_begin(app, "mp_upd_modal", 560.0f, 380.0f, title_buf, &upd_open)) {
+    if (!ui_modal_begin(app, "mp_upd_modal", (f32)mw, (f32)mh, title_buf, &upd_open)) {
+        mp_dismiss_menus_and_previews(st);
         st->modal = MODAL_NONE;
         ui_focus(app, NULL);
         ui_pop_font_px(app);
@@ -22,11 +31,18 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
         ui_modal_end(app);
         ui_pop_font_px(app);
         if (!upd_open) {
+            mp_dismiss_menus_and_previews(st);
             st->modal = MODAL_NONE;
             ui_focus(app, NULL);
         }
         return;
     }
+
+    UIWidget *upd_body = ui_column(app, "mp_upd_body");
+    upd_body->width = ui_fill();
+    upd_body->height = ui_fill();
+    upd_body->gap = compact ? 2.0f : 6.0f;
+    ui_begin(app, upd_body);
 
     if (!st->upd_url_loaded) {
         s8_copy_z(s8_from_cstr(uv->feed_url), st->upd_url_buf, sizeof(st->upd_url_buf));
@@ -110,29 +126,30 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
 
     UIWidget *url_row = ui_row(app, "mp_upd_url_row");
     url_row->width = ui_fill();
-    url_row->height = ui_px(28);
+    url_row->height = ui_px(row_h);
     url_row->gap = 6;
     ui_begin(app, url_row);
     {
         UIWidget *utb = ui_textbox(app, "mp_upd_url_tb", st->upd_url_buf, (i32)sizeof(st->upd_url_buf));
         utb->width = ui_fill();
-        utb->height = ui_px(26);
+        utb->height = ui_px(ctrl_h);
         utb->font_px = 12.5f;
 
         if (st->upd_url_buf[0] || uv->feed_url[0]) {
             UIWidget *clb = ui_button(app, "mp_upd_clear_url", "%s", mp_t(st, MP_STR_BTN_CLEAR));
             ui_apply_role(clb, UI_ROLE_SECONDARY);
-            clb->height = ui_px(26);
+            clb->height = ui_px(ctrl_h);
             if (ui_clicked(app, clb)) {
                 undo_push(app, st->upd_url_buf, sizeof(st->upd_url_buf));
                 st->upd_url_buf[0] = '\0';
+                undo_commit(app);
                 if (u->set_feed_url) u->set_feed_url("");
             }
         }
 
         UIWidget *svb = ui_button(app, "mp_upd_save_url", "%s", mp_t(st, MP_STR_BTN_SAVE));
         ui_apply_role(svb, UI_ROLE_SECONDARY);
-        svb->height = ui_px(26);
+        svb->height = ui_px(ctrl_h);
         if (ui_clicked(app, svb)) {
             if (u->set_feed_url) u->set_feed_url(st->upd_url_buf);
             if (u->set_access_token) u->set_access_token(st->upd_tok_buf);
@@ -149,22 +166,23 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
 
     UIWidget *tok_row = ui_row(app, "mp_upd_tok_row");
     tok_row->width = ui_fill();
-    tok_row->height = ui_px(28);
+    tok_row->height = ui_px(row_h);
     tok_row->gap = 6;
     ui_begin(app, tok_row);
     {
         UIWidget *ktb = ui_textbox(app, "mp_upd_tok_tb", st->upd_tok_buf, (i32)sizeof(st->upd_tok_buf));
         ktb->width = ui_fill();
-        ktb->height = ui_px(26);
+        ktb->height = ui_px(ctrl_h);
         ktb->font_px = 12.5f;
 
         if (st->upd_tok_buf[0] || uv->access_token[0]) {
             UIWidget *ctb = ui_button(app, "mp_upd_clear_tok", "%s", mp_t(st, MP_STR_BTN_CLEAR));
             ui_apply_role(ctb, UI_ROLE_SECONDARY);
-            ctb->height = ui_px(26);
+            ctb->height = ui_px(ctrl_h);
             if (ui_clicked(app, ctb)) {
                 undo_push(app, st->upd_tok_buf, sizeof(st->upd_tok_buf));
                 st->upd_tok_buf[0] = '\0';
+                undo_commit(app);
                 if (u->set_access_token) u->set_access_token("");
             }
         }
@@ -193,36 +211,38 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
         u->set_auto_check(ac);
     }
 
+    ui_end(app); /* mp_upd_body */
+
     /* Action buttons */
     UIWidget *act_row = ui_row(app, "mp_upd_acts");
     act_row->width = ui_fill();
-    act_row->height = ui_px(28);
+    act_row->height = ui_px(row_h);
     act_row->gap = 8;
     ui_begin(app, act_row);
     {
         UIWidget *sp = ui_column(app, "mp_upd_sp");
         sp->width = ui_fill();
-        sp->height = ui_px(28);
+        sp->height = ui_px(row_h);
 
         if (uv->state == UPDATER_DOWNLOADING || uv->state == UPDATER_CHECKING) {
             UIWidget *cb = ui_button(app, "mp_upd_cancel", "%s", mp_t(st, MP_STR_BTN_CANCEL));
             ui_apply_role(cb, UI_ROLE_SECONDARY);
-            cb->height = ui_px(26);
+            cb->height = ui_px(ctrl_h);
             if (ui_clicked(app, cb) && u->cancel) u->cancel();
         } else if (uv->state == UPDATER_READY_RESTART) {
             UIWidget *rb = ui_button(app, "mp_upd_restart", "%s", mp_t(st, MP_STR_MODAL_UPD_RESTART));
             ui_apply_role(rb, UI_ROLE_PRIMARY);
-            rb->height = ui_px(26);
+            rb->height = ui_px(ctrl_h);
             if (ui_clicked(app, rb) && u->apply_and_restart) u->apply_and_restart();
         } else if (uv->state == UPDATER_AVAILABLE) {
             UIWidget *db = ui_button(app, "mp_upd_dl", "%s", mp_t(st, MP_STR_MODAL_UPD_DOWNLOAD));
             ui_apply_role(db, UI_ROLE_PRIMARY);
-            db->height = ui_px(26);
+            db->height = ui_px(ctrl_h);
             if (ui_clicked(app, db) && u->download) u->download();
         } else {
             UIWidget *chk = ui_button(app, "mp_upd_chk", "%s", mp_t(st, MP_STR_MODAL_UPD_CHECK));
             ui_apply_role(chk, UI_ROLE_PRIMARY);
-            chk->height = ui_px(26);
+            chk->height = ui_px(ctrl_h);
             if (ui_clicked(app, chk)) {
                 if (u->set_feed_url && !cstr_eq(st->upd_url_buf, uv->feed_url)) {
                     u->set_feed_url(st->upd_url_buf);
@@ -239,6 +259,7 @@ internal void mp_draw_updater_modal(App *app, AppState *st) {
     ui_modal_end(app);
     ui_pop_font_px(app);
     if (!upd_open) {
+        mp_dismiss_menus_and_previews(st);
         st->modal = MODAL_NONE;
         ui_focus(app, NULL);
     }

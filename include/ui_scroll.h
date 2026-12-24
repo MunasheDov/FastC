@@ -31,7 +31,13 @@ static inline b32 ui_scroll_smooth_step(f32 *cur_px, f32 *target_px, f32 max_px,
     f32 step_dt = Clamp(0.001f, dt > 0.0f ? dt : 0.016667f, 0.05f);
     f32 k = step_dt * 22.0f;
     f32 alpha = Clamp(0.0f, 1.0f - 1.0f / (1.0f + k + 0.5f * k * k), 1.0f);
-    *cur_px += diff * alpha;
+    f32 prev_px = *cur_px;
+    f32 next_px = prev_px + diff * alpha;
+    if (next_px == prev_px) {
+        *cur_px = *target_px;
+        return 0;
+    }
+    *cur_px = next_px;
     f32 rem = *target_px - *cur_px;
     if (rem > -0.35f && rem < 0.35f) {
         *cur_px = *target_px;

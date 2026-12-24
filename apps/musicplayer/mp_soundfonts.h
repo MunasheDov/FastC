@@ -110,11 +110,7 @@ internal void mp_format_sf_tooltip(const AppState *st, const MediaSoundFontEntry
         usize clen = (usize)cstr_len(e->comment);
         if (clen > 108u) {
             char note[112];
-            usize cut = 104u;
-            while (cut > 0u && (((u8)e->comment[cut] & 0xC0u) == 0x80u)) {
-                cut--;
-            }
-            MemoryCopy(note, e->comment, cut);
+            usize cut = mp_copy_utf8_trunc_n(e->comment, 104u, note, sizeof(note) - 3u);
             note[cut] = '.';
             note[cut + 1u] = '.';
             note[cut + 2u] = '.';
@@ -153,11 +149,13 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
     i32 fw = Clamp(380, sw - 40, 580);
     i32 chrome_h = 37 + 24 + m_ctrl_h + m_ctrl_h + m_meta_h + 28 + 24;
     i32 max_rows = Clamp(3, (sh - chrome_h - 60) / m_row_h, 11);
-    i32 vis_rows = Min(max_rows, Max(1, (i32)v->browse_count));
+    i32 count = (i32)Min(v->browse_count, (u32)MEDIA_BROWSE_MAX);
+    i32 vis_rows = Min(max_rows, Max(1, count));
     i32 fh = Clamp(260, chrome_h + vis_rows * m_row_h, sh - 32);
 
     b32 modal_alive = 1;
     if (!ui_modal_begin(app, "mp_m_sfpick", (f32)fw, (f32)fh, mp_t(st, MP_STR_MODAL_SF_PICKER_TITLE), &modal_alive)) {
+        mp_dismiss_menus_and_previews(st);
         st->modal = st->sf_picker_return_modal;
         ui_focus(app, NULL);
         ui_pop_font_px(app);
@@ -214,7 +212,6 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
     meta->flags |= UI_ELLIPSIS;
     meta->color = (v->browse_valid && v->browse_mode == MEDIA_BROWSE_SOUNDFONT) ? th->ok : th->text_muted;
 
-    i32 count = (i32)v->browse_count;
     mp_picker_list_scroll(app, st, pbox, count, max_rows);
 
     b32 pick_entry = key_went_down(&app->input, KEY_TAB) && count > 0;
@@ -287,6 +284,7 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
     ui_pop_font_px(app);
 
     if (!modal_alive || ui_clicked(app, cancel_btn)) {
+        mp_dismiss_menus_and_previews(st);
         st->modal = st->sf_picker_return_modal;
         ui_focus(app, NULL);
         return;
@@ -304,8 +302,8 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
         } else {
             cstr_fmt(next_path, sizeof(next_path), "%s/%s", base_dir, v->browse_entries[pick_idx]);
         }
-        s8_copy_z(s8_from_cstr(next_path), st->picker_path, sizeof(st->picker_path));
-        s8_copy_z(s8_from_cstr(next_path), st->last_browse_sent, sizeof(st->last_browse_sent));
+        mp_copy_utf8_trunc(next_path, st->picker_path, sizeof(st->picker_path));
+        mp_copy_utf8_trunc(next_path, st->last_browse_sent, sizeof(st->last_browse_sent));
         st->modal_choice = 0;
         st->modal_scroll = 0;
         if (m->browse_files) m->browse_files(st->picker_path, MEDIA_BROWSE_SOUNDFONT);
@@ -318,6 +316,7 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
             m->soundfont_add(v->browse_dir, active_midi, st->sf_picker_set_default);
             undo_commit(app);
         }
+        mp_dismiss_menus_and_previews(st);
         st->modal = st->sf_picker_return_modal;
         ui_focus(app, NULL);
     }
@@ -326,10 +325,12 @@ internal void mp_draw_sf_picker_modal(App *app, AppState *st, const MediaAPI *m,
 internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m, const MediaView *v) {
     const UITheme *th = ui_theme();
     ui_push_font_px(app, 14.0f);
-    i32 sw = Max(500, app->input.screen_w);
-    i32 sh = Max(380, app->input.screen_h);
-    i32 mw = Clamp(440, sw - 40, 580);
-    i32 mh = Clamp(340, sh - 40, 460);
+    i32 scr_w = Max(0, app->input.screen_w);
+    i32 scr_h = Max(0, app->input.screen_h);
+    i32 sw = Max(200, scr_w);
+    i32 sh = Max(200, scr_h);
+    i32 mw = Clamp(Min(440, sw - 20), sw - 40, 580);
+    i32 mh = Clamp(Min(340, sh - 20), sh - 40, 460);
 
     b32 sf_open = 1;
     if (!ui_modal_begin(app, "mp_m_sf", (f32)mw, (f32)mh, mp_t(st, MP_STR_MODAL_SF_TITLE), &sf_open)) {
@@ -338,6 +339,10 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
             st->sf_modal_scroll = 0;
             st->sf_modal_choice = 0;
         } else {
+            mp_dismiss_menus_and_previews(st);
+            MemoryZero(&g_sfm_vlist, sizeof(g_sfm_vlist));
+            g_sfm_drag_mode = 0;
+            g_sfm_has_sb_bounds = 0;
             st->modal = MODAL_NONE;
             ui_focus(app, NULL);
         }
@@ -512,17 +517,19 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
     ui_end(app);
 
     /* Fuzzy-filter & score-rank SoundFont catalog across name, bank, author, and path. */
+    u32 sf_cap = Min(v->sf_count, (u32)MEDIA_SF_MAX);
     i32 sf_vis_idx[MEDIA_SF_MAX];
     i32 sf_vis_n = m->rank_soundfonts(v, st->sf_filter_buf, sf_vis_idx);
+    sf_vis_n = Clamp(0, sf_vis_n, (i32)sf_cap);
     b32 sf_has_q = (st->sf_filter_buf[0] != '\0') ? 1 : 0;
     char hdr_buf[160];
     if (sf_has_q) {
         cstr_fmt(hdr_buf, sizeof(hdr_buf), mp_t(st, MP_STR_MODAL_SF_HDR_MATCH),
-                 sf_vis_n, v->sf_count);
+                 sf_vis_n, sf_cap);
     } else {
         cstr_fmt(hdr_buf, sizeof(hdr_buf),
                  mp_t(st, MP_STR_MODAL_SF_HDR_ALL),
-                 v->sf_count);
+                 sf_cap);
     }
     UIWidget *hdr = ui_label(app, "mp_sfm_hdr", "%s", hdr_buf);
     hdr->width = ui_fill();
@@ -530,32 +537,38 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
     hdr->font_px = 12.0f;
     hdr->color = th->text_dim;
 
+    b32 sf_dd_open = ui_dropdown_is_open(app);
     i32 list_max_rows = active_midi ? 5 : 6;
     b32 sf_kb_moved = 0;
     if (sf_vis_n > 0) {
-        if (key_down_or_repeat(&app->input, KEY_DOWN)) {
-            st->sf_modal_choice = (st->sf_modal_choice + 1) % sf_vis_n;
-            sf_kb_moved = 1;
-        }
-        if (key_down_or_repeat(&app->input, KEY_UP)) {
-            st->sf_modal_choice = (st->sf_modal_choice + sf_vis_n - 1) % sf_vis_n;
-            sf_kb_moved = 1;
-        }
-        st->sf_modal_choice = Clamp(0, st->sf_modal_choice, sf_vis_n - 1);
-        if (key_went_down(&app->input, KEY_ENTER)) {
-            const MediaSoundFontEntry *sel = &v->sf_entries[sf_vis_idx[st->sf_modal_choice]];
-            if (!sel->missing && (active_midi || !cstr_eq(v->sf_default_ref, sel->path))) {
-                mp_record_media_undo(app, st);
-                if (active_midi && m->soundfont_set_track) m->soundfont_set_track(sel->path);
-                else if (m->soundfont_set_default) m->soundfont_set_default(sel->path);
-                undo_commit(app);
+        if (!sf_dd_open) {
+            if (key_down_or_repeat(&app->input, KEY_DOWN)) {
+                st->sf_modal_choice = (st->sf_modal_choice + 1) % sf_vis_n;
+                sf_kb_moved = 1;
+            }
+            if (key_down_or_repeat(&app->input, KEY_UP)) {
+                st->sf_modal_choice = (st->sf_modal_choice + sf_vis_n - 1) % sf_vis_n;
+                sf_kb_moved = 1;
             }
         }
-        if (!ui_has_text_focus(app) && key_went_down(&app->input, KEY_DELETE) && m->soundfont_remove) {
-            const MediaSoundFontEntry *sel = &v->sf_entries[sf_vis_idx[st->sf_modal_choice]];
-            mp_record_media_undo(app, st);
-            m->soundfont_remove(sel->path);
-            undo_commit(app);
+        st->sf_modal_choice = Clamp(0, st->sf_modal_choice, sf_vis_n - 1);
+        i32 sel_idx = sf_vis_idx[st->sf_modal_choice];
+        if (!sf_dd_open && sel_idx >= 0 && sel_idx < (i32)sf_cap) {
+            if (key_went_down(&app->input, KEY_ENTER)) {
+                const MediaSoundFontEntry *sel = &v->sf_entries[sel_idx];
+                if (!sel->missing && (active_midi || !cstr_eq(v->sf_default_ref, sel->path))) {
+                    mp_record_media_undo(app, st);
+                    if (active_midi && m->soundfont_set_track) m->soundfont_set_track(sel->path);
+                    else if (m->soundfont_set_default) m->soundfont_set_default(sel->path);
+                    undo_commit(app);
+                }
+            }
+            if (!ui_has_text_focus(app) && key_went_down(&app->input, KEY_DELETE) && m->soundfont_remove) {
+                const MediaSoundFontEntry *sel = &v->sf_entries[sel_idx];
+                mp_record_media_undo(app, st);
+                m->soundfont_remove(sel->path);
+                undo_commit(app);
+            }
         }
     } else {
         st->sf_modal_choice = 0;
@@ -567,11 +580,17 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
     if (sf_kb_moved && sf_vis_n > 0) {
         ui_vlist_ensure_visible(&g_sfm_vlist, st->sf_modal_choice, sf_vis_n, sf_row_step, sf_view_h);
     }
+    f32 card_wf = Min((f32)mw, Max(120.0f, (f32)scr_w - 32.0f));
+    if (scr_w > 0 && card_wf > (f32)scr_w) card_wf = (f32)scr_w;
+    i32 card_x = Max(0, (i32)(((f32)scr_w - card_wf) * 0.5f));
+    i32 body_x = card_x + 12;
     DrawRect sf_list_rect = g_sfm_has_sb_bounds
-        ? draw_rect(Max(0, g_sfm_sb_bounds.x - 600), g_sfm_sb_bounds.y, 610, g_sfm_sb_bounds.h)
-        : draw_rect(0, 0, app->input.screen_w, app->input.screen_h);
+        ? draw_rect(body_x, g_sfm_sb_bounds.y,
+                    Max(10, g_sfm_sb_bounds.x + g_sfm_sb_bounds.w - body_x), g_sfm_sb_bounds.h)
+        : draw_rect(body_x, Max(0, (scr_h - mh) / 2),
+                    Max(20, (i32)card_wf - 24), (i32)sf_view_h);
     UIVListResult sf_vr = ui_vlist_update(app, &g_sfm_vlist, sf_vis_n, sf_row_step, sf_view_h,
-                                          sf_list_rect, sf_show_sb ? 10 : 0, 1, 0,
+                                          sf_list_rect, sf_show_sb ? 10 : 0, !sf_dd_open, 0,
                                           &g_sfm_drag_mode, 1);
     if (sf_vr.thumb.hot || sf_vr.thumb.dragging) ui_set_cursor(app, UI_CURSOR_HAND);
     st->sf_modal_scroll = sf_vr.first_row;
@@ -605,6 +624,7 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
         i32 start_i = Clamp(0, sf_vr.first_row, sf_vis_n);
         i32 end_i = Clamp(start_i, sf_vr.end_row, sf_vis_n);
         for (i32 vi = start_i; vi < end_i; ++vi) {
+            if (sf_vis_idx[vi] < 0 || sf_vis_idx[vi] >= (i32)sf_cap) continue;
             const MediaSoundFontEntry *e = &v->sf_entries[sf_vis_idx[vi]];
             i32 rel_row = vi - start_i;
             char rk[32];
@@ -746,6 +766,10 @@ internal b32 mp_draw_soundfonts_modal(App *app, AppState *st, const MediaAPI *m,
             g_sfm_vlist.scroll_px = 0.0f;
             g_sfm_vlist.target_px = 0.0f;
         } else {
+            mp_dismiss_menus_and_previews(st);
+            MemoryZero(&g_sfm_vlist, sizeof(g_sfm_vlist));
+            g_sfm_drag_mode = 0;
+            g_sfm_has_sb_bounds = 0;
             st->modal = MODAL_NONE;
             ui_focus(app, NULL);
         }

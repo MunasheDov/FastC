@@ -84,25 +84,38 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
     if (!st->initialized) setup(app, st);
     ui_widgets_set_close_tooltip(mp_t(st, MP_STR_TIP_MODAL_CLOSE));
     ui_set_root_padding(app, (f32)ROOT_PAD);
-    if (st->split_ratio < 0.25f || st->split_ratio > 0.80f) st->split_ratio = 0.62f;
+    if (!mp_f32_finite(st->split_ratio) || st->split_ratio < 0.25f || st->split_ratio > 0.80f) st->split_ratio = 0.62f;
+    if (!mp_f32_finite(st->volume)) st->volume = 0.65f;
+    st->volume = Clamp(0.0f, st->volume, 1.0f);
+    if (!mp_f32_finite(st->last_volume)) st->last_volume = st->volume;
+    st->last_volume = Clamp(0.0f, st->last_volume, 1.0f);
     st->col_mask &= MEDIA_COL_ALL_BITS;
-    if (st->col_widths[MEDIA_COL_IDX_PL_LEN] < 40.0f || st->col_widths[MEDIA_COL_IDX_PL_LEN] > 200.0f) {
+    if (!mp_f32_finite(st->col_widths[MEDIA_COL_IDX_PL_LEN]) ||
+        st->col_widths[MEDIA_COL_IDX_PL_LEN] < 40.0f || st->col_widths[MEDIA_COL_IDX_PL_LEN] > 200.0f) {
         st->col_widths[MEDIA_COL_IDX_PL_LEN] = 64.0f;
     }
     for (i32 ci = 1; ci < MP_LIB_COL_MAX; ++ci) {
         u32 wi = MP_LIB_COLS[ci].width_idx;
-        if (st->col_widths[wi] < 40.0f || st->col_widths[wi] > 420.0f) {
+        if (!mp_f32_finite(st->col_widths[wi]) || st->col_widths[wi] < 40.0f || st->col_widths[wi] > 420.0f) {
             st->col_widths[wi] = MP_LIB_COLS[ci].default_w;
         }
     }
     st->col_profile_idx = Clamp(0, st->col_profile_idx, MP_PROFILE_CUSTOM);
     st->col_profile_preview = Clamp(0, st->col_profile_preview, MP_PROFILE_CUSTOM);
+    if (!st->col_menu_open && st->modal != MODAL_PALETTE) {
+        st->col_profile_preview = st->col_profile_idx;
+    }
     if (st->font_idx < 0 || st->font_idx >= MP_FONT_COUNT) st->font_idx = MP_FONT_DEFAULT;
     if (st->font_preview_idx < 0 || st->font_preview_idx >= MP_FONT_COUNT) st->font_preview_idx = st->font_idx;
     if (st->last_font_idx < 0 || st->last_font_idx >= MP_FONT_COUNT) st->last_font_idx = st->font_idx;
     st->theme_idx = Clamp(0, st->theme_idx, UI_THEME_COUNT - 1);
     st->theme_preview = Clamp(0, st->theme_preview, UI_THEME_COUNT - 1);
     st->theme_last = Clamp(0, st->theme_last, UI_THEME_COUNT - 1);
+    if (st->modal != MODAL_OPTIONS && st->modal != MODAL_PALETTE) {
+        st->theme_preview = st->theme_idx;
+        st->font_preview_idx = st->font_idx;
+        st->lang_preview_idx = st->lang_idx;
+    }
 
     if (!f->m || !f->v) {
         UIWidget *root = ui_column(app, "mp_offline");
@@ -236,7 +249,7 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
         st->normalize = f->v->normalize ? 1 : 0;
         st->autoplay_on_launch = f->v->autoplay_on_launch ? 1 : 0;
         st->show_seek_btns = f->v->show_seek_btns ? 1 : 0;
-        st->volume = f->v->volume;
+        st->volume = mp_f32_finite(f->v->volume) ? Clamp(0.0f, f->v->volume, 1.0f) : 0.65f;
         st->muted = f->v->muted ? 1 : 0;
         st->last_loop_mode = st->loop_mode;
         st->last_shuffle = st->shuffle;
@@ -250,13 +263,6 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
             st->font_idx = fi;
             st->font_preview_idx = fi;
             st->last_font_idx = fi;
-        }
-        if (!st->theme_synced) {
-            i32 tid = Clamp(0, f->v->theme_id, UI_THEME_COUNT - 1);
-            st->theme_idx = tid;
-            st->theme_preview = tid;
-            st->theme_last = tid;
-            st->theme_synced = 1;
         }
         if (!st->lang_synced) {
             i32 lid = mp_lang_index_by_code(f->v->lang_code);
@@ -320,11 +326,25 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
         }
     }
 
-    /* Persist committed theme changes (including Ctrl+Z / Ctrl+Y undo) and apply live preview theme. */
-    if (st->theme_idx != st->theme_last) {
+    /* Sync initial persisted/OS theme immediately, persist explicit user changes (including undo),
+     * and follow live OS theme updates when the user has not explicitly chosen a theme. */
+    if (!st->theme_synced) {
+        i32 tid = Clamp(0, f->v->theme_id, UI_THEME_COUNT - 1);
+        st->theme_idx = tid;
+        st->theme_preview = tid;
+        st->theme_last = tid;
+        st->theme_synced = 1;
+    } else if (st->theme_idx != st->theme_last) {
         st->theme_last = st->theme_idx;
         st->theme_preview = st->theme_idx;
         if (f->m->set_theme_id) f->m->set_theme_id(st->theme_idx);
+    } else if (st->theme_preview == st->theme_idx) {
+        i32 host_tid = Clamp(0, f->v->theme_id, UI_THEME_COUNT - 1);
+        if (host_tid != st->theme_last) {
+            st->theme_idx = host_tid;
+            st->theme_preview = host_tid;
+            st->theme_last = host_tid;
+        }
     }
     ui_set_theme_preset((UIThemeId)Clamp(0, st->theme_preview, UI_THEME_COUNT - 1));
     f->th = ui_theme();
@@ -355,8 +375,8 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
 
     f->view_x = ROOT_PAD;
     f->view_y = ROOT_PAD;
-    f->win_w = Max(460, app->input.screen_w - ROOT_PAD * 2);
-    f->win_h = Max(340, app->input.screen_h - ROOT_PAD * 2);
+    f->win_w = Max(1, app->input.screen_w - ROOT_PAD * 2);
+    f->win_h = Max(1, app->input.screen_h - ROOT_PAD * 2);
     f->mx = app->input.mouse_x;
     f->my = app->input.mouse_y;
 
@@ -366,10 +386,13 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
                        (f->v->error_text[0] && f->v->total_tracks > 0u)) ? 1 : 0;
     f->notice_bar_h = f->show_notice ? Max(26, f->ctrl_h + 2) : 0;
     f->main_y = f->view_y;
-    f->main_h = Max(120, f->win_h - f->notice_bar_h - f->scrub_bar_h - f->trans_bar_h);
-    i32 usable_w = Max(200, f->win_w - DIVIDER_W);
-    f->lib_w = Clamp(260, (i32)((f32)usable_w * st->split_ratio), Max(260, usable_w - 220));
-    f->pl_w = Max(200, usable_w - f->lib_w);
+    f->main_h = Max(40, f->win_h - f->notice_bar_h - f->scrub_bar_h - f->trans_bar_h);
+    i32 usable_w = Max(2, f->win_w - DIVIDER_W);
+    i32 min_lib_w = (usable_w >= 480) ? 260 : Max(1, (usable_w * 260) / 480);
+    i32 min_pl_w = (usable_w >= 480) ? 220 : Max(1, (usable_w * 220) / 480);
+    if (min_lib_w + min_pl_w > usable_w) min_pl_w = Max(1, usable_w - min_lib_w);
+    f->lib_w = Clamp(min_lib_w, (i32)((f32)usable_w * st->split_ratio), Max(min_lib_w, usable_w - min_pl_w));
+    f->pl_w = Max(1, usable_w - f->lib_w);
     i32 div_x = f->view_x + f->lib_w;
     f->pl_x = f->view_x + f->lib_w + DIVIDER_W;
 
@@ -386,13 +409,30 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
     f->col_hdr_y = f->main_y + f->pane_title_h;
     f->lib_list_y = f->col_hdr_y + f->hdr_row_h;
     f->lib_list_h = Max(f->list_row_h, f->main_h - f->pane_title_h - f->hdr_row_h);
-    f->lib_vis = Clamp(1, f->lib_list_h / f->list_row_h, MEDIA_WINDOW_ROWS);
+    u32 budget_col_mask = ((st->col_menu_open || st->modal == MODAL_PALETTE) &&
+                           st->col_profile_preview >= 0 && st->col_profile_preview < MP_PROFILE_COUNT &&
+                           st->col_profile_preview != st->col_profile_idx)
+                        ? MP_COL_PROFILES[st->col_profile_preview].mask
+                        : st->col_mask;
+    budget_col_mask &= MEDIA_COL_ALL_BITS;
+    i32 budget_cols = 0;
+    for (i32 ci = 0; ci < MP_LIB_COL_MAX; ++ci) {
+        u32 bit = MP_LIB_COLS[ci].bit;
+        if ((budget_col_mask & bit) == 0u) continue;
+        if (bit == MEDIA_COL_CUSTOM && !st->custom_col_key[0]) continue;
+        budget_cols++;
+    }
+    i32 w_per_lib_row = (f->v->has_external_tracks ? 5 : 4) + 2 * budget_cols;
+    i32 w_per_pl_row = 6;
+    i32 w_per_pair = Max(1, w_per_lib_row + w_per_pl_row);
+    i32 max_vis_budget = Min((i32)MEDIA_WINDOW_ROWS, Max(1, (1500 / w_per_pair) - 2));
+    f->lib_vis = Clamp(1, f->lib_list_h / f->list_row_h, max_vis_budget);
     f->lib_content_px = (f32)((i32)f->v->filtered_tracks * f->list_row_h);
     f->lib_max_px = Max(0.0f, f->lib_content_px - (f32)f->lib_list_h);
 
     f->pl_list_y = f->lib_list_y;
     f->pl_list_h = f->lib_list_h;
-    f->pl_vis = Clamp(1, f->pl_list_h / f->list_row_h, MEDIA_WINDOW_ROWS);
+    f->pl_vis = Clamp(1, f->pl_list_h / f->list_row_h, max_vis_budget);
     f->pl_content_px = (f32)((i32)f->v->playlist_count * f->list_row_h);
     f->pl_max_px = Max(0.0f, f->pl_content_px - (f32)f->pl_list_h);
 
@@ -409,7 +449,7 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
                                   f->lib_max_px, (f32)(5 * f->list_row_h));
         }
     } else if (f->v->has_track && f->v->play_source == MEDIA_SOURCE_PLAYLIST && f->v->playlist_playing_idx >= 0 &&
-               st->drag_mode != DRAG_PL_SCROLL &&
+               st->drag_mode != DRAG_PL_SCROLL && st->drag_mode != DRAG_PAINT_REMOVE &&
                (st->last_play_source != (i32)f->v->play_source || st->last_pl_playing_idx != f->v->playlist_playing_idx)) {
         f32 row_top = (f32)(f->v->playlist_playing_idx * f->list_row_h);
         f32 row_bot = row_top + (f32)f->list_row_h;
@@ -463,17 +503,21 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
                 app->input.mouse_went_down &= ~(1u << MOUSE_BUTTON_BACK);
                 app->input.nav_back = 0;
                 app->input.keys_went_down[KEY_LEFT >> 5] &= ~(1u << (KEY_LEFT & 31));
-                f->modal_open = 0;
-                f->popup_block = 0;
+                f->modal_open = (st->modal != MODAL_NONE);
+                f->popup_block = ui_pointer_in_popup(app) || st->col_menu_open || st->song_menu_open;
             }
         }
-        if (key_undo || key_redo) {
-            app->input.text_len = 0;
-            undo_perform(app, key_redo ? 1 : 0);
-        } else if (!back_consumed &&
-                   !mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
-            if (mouse_back) undo_perform(app, 0);
-            else if (mouse_fwd) undo_perform(app, 1);
+        if (st->drag_mode == DRAG_NONE) {
+            if (key_undo || key_redo) {
+                app->input.text_len = 0;
+                if (undo_perform(app, key_redo ? 1 : 0)) {
+                    f->media_cmd_sent = 1;
+                }
+            } else if (!back_consumed && st->modal != MODAL_PALETTE &&
+                       !mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT)) {
+                if (mouse_back && undo_perform(app, 0)) f->media_cmd_sent = 1;
+                else if (mouse_fwd && undo_perform(app, 1)) f->media_cmd_sent = 1;
+            }
         }
     }
 
@@ -515,8 +559,18 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
     f->mdown = !f->modal_open && mouse_button_went_down(&app->input, MOUSE_BUTTON_MIDDLE);
     f->shift_held = (app->input.modifiers & MODIFIER_SHIFT) != 0 || key_is_held(&app->input, KEY_SHIFT);
 
+    /* Cancel active scrub/crop drags if the track disappeared or changed mid-drag. */
+    if ((st->drag_mode == DRAG_SCRUB || st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END) &&
+        (!f->v->has_track || f->v->track_hash != st->drag_track_hash)) {
+        if (st->drag_mode == DRAG_SCRUB && f->m->undo_end_group) f->m->undo_end_group();
+        st->scrub_was_playing = 0;
+        st->drag_mode = DRAG_NONE;
+    }
+
     /* Release active drags cleanly & commit grouped undo strokes. */
-    if (!f->lheld && st->drag_mode != DRAG_NONE) {
+    b32 raw_lheld = mouse_button_is_held(&app->input, MOUSE_BUTTON_LEFT);
+    b32 keep_details_sb = (st->drag_mode == DRAG_DETAILS_SB && st->modal == MODAL_DETAILS && raw_lheld);
+    if (!f->lheld && !keep_details_sb && st->drag_mode != DRAG_NONE) {
         if (st->drag_mode == DRAG_PAINT_PL) {
             if (f->m->undo_end_group) f->m->undo_end_group();
             if (st->paint_dirty) undo_commit(app);
@@ -553,16 +607,21 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
         } else if (st->drag_mode == DRAG_PAINT_REMOVE) {
             mp_commit_paint_remove(app, st, f->m, f->v);
         } else if (st->drag_mode == DRAG_SCRUB) {
-            if (f->m->seek) f->m->seek(st->scrub_preview_sec);
-            if (st->scrub_was_playing && f->m->set_paused) f->m->set_paused(0);
+            if (f->v->has_track && f->v->track_hash == st->drag_track_hash) {
+                if (f->m->seek) f->m->seek(st->scrub_preview_sec);
+                if (st->scrub_was_playing && f->m->set_paused) f->m->set_paused(0);
+                mp_record_media_undo(app, st);
+                mp_opt_pos(st, f->v, st->scrub_preview_sec);
+                f->media_cmd_sent = 1;
+                undo_commit(app);
+            }
             st->scrub_was_playing = 0;
-            mp_record_media_undo(app, st);
             if (f->m->undo_end_group) f->m->undo_end_group();
-            mp_opt_pos(st, f->v, st->scrub_preview_sec);
-            f->media_cmd_sent = 1;
-            undo_commit(app);
         } else if (st->drag_mode == DRAG_CROP_START || st->drag_mode == DRAG_CROP_END) {
-            if (f->v->has_track) {
+            f32 dcs = st->crop_preview_start - st->drag_start_val;
+            f32 dce = st->crop_preview_end - st->drag_start_val2;
+            b32 changed = (dcs < -0.001f || dcs > 0.001f || dce < -0.001f || dce > 0.001f);
+            if (f->v->has_track && f->v->track_hash == st->drag_track_hash && changed) {
                 mp_record_media_undo(app, st);
                 if (f->m->set_crop) f->m->set_crop(st->crop_preview_start, st->crop_preview_end, 1);
                 mp_opt_crop(st, f->v, st->crop_preview_start, st->crop_preview_end);
@@ -596,9 +655,9 @@ static b32 mp_begin_frame(App *app, AppState *st, MpFrame *f) {
 
     /* ---- 1. Main Split Area: [Music Dir | sb | → | gap | Split | gap | × | Playlist | sb] ---- */
     if (st->drag_mode == DRAG_PANE_SPLIT && f->lheld) {
-        st->split_ratio = Clamp(0.25f, (f->mx - (f32)f->view_x) / (f32)f->win_w, 0.80f);
-        f->lib_w = Clamp(260, (i32)((f32)usable_w * st->split_ratio), Max(260, usable_w - 220));
-        f->pl_w = Max(200, usable_w - f->lib_w);
+        st->split_ratio = Clamp(0.25f, (f->mx - (f32)f->view_x) / (f32)Max(1, f->win_w), 0.80f);
+        f->lib_w = Clamp(min_lib_w, (i32)((f32)usable_w * st->split_ratio), Max(min_lib_w, usable_w - min_pl_w));
+        f->pl_w = Max(1, usable_w - f->lib_w);
         div_x = f->view_x + f->lib_w;
         f->pl_x = f->view_x + f->lib_w + DIVIDER_W;
     }

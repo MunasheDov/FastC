@@ -80,9 +80,14 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
     const char *crop_clr_lbl = mp_t(st, MP_STR_BTN_CLEAR_CROP);
     f32 crop_clr_tw = ui_measure_text_px(app, FONT_REGULAR, f->live_font_px, crop_clr_lbl, -1) + 16.0f;
     i32 crop_clr_w = Max(72, (i32)crop_clr_tw);
+    i32 avail_scrub_row = Max(40, f->win_w - 6 - 8);
+    if (time_w + crop_clr_w + 48 > avail_scrub_row) {
+        crop_clr_w = Max(44, Min(crop_clr_w, avail_scrub_row / 3));
+        time_w = Max(64, Min(time_w, avail_scrub_row - crop_clr_w - 48));
+    }
     i32 right_total = time_w + crop_clr_w + 4 * 2;
     i32 s_x = f->view_x + 3;
-    i32 s_w = Max(80, f->win_w - 6 - right_total);
+    i32 s_w = Max(24, f->win_w - 6 - right_total);
     i32 s_y = f->scrub_y + 3;
     i32 s_h = f->scrub_bar_h - 6;
     f32 bar_x = (f32)s_x + 10.0f;
@@ -145,14 +150,21 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
                 f32 t = Clamp(0.0f, (f->mx - bar_x) / bar_w, 1.0f) * cur_dur;
                 if (f->hover_part == 2) {
                     st->drag_mode = DRAG_CROP_START;
+                    st->drag_track_hash = f->v->track_hash;
                     st->crop_preview_start = cur_cs;
                     st->crop_preview_end = cur_ce;
+                    st->drag_start_val = cur_cs;
+                    st->drag_start_val2 = cur_ce;
                 } else if (f->hover_part == 3) {
                     st->drag_mode = DRAG_CROP_END;
+                    st->drag_track_hash = f->v->track_hash;
                     st->crop_preview_start = cur_cs;
                     st->crop_preview_end = eff_end;
+                    st->drag_start_val = cur_cs;
+                    st->drag_start_val2 = eff_end;
                 } else {
                     st->drag_mode = DRAG_SCRUB;
+                    st->drag_track_hash = f->v->track_hash;
                     st->scrub_was_playing = (f->v->playing && !f->v->paused) ? 1 : 0;
                     st->scrub_preview_sec = Clamp(cur_cs, t, eff_end);
                     if (f->m->undo_begin_group) f->m->undo_begin_group();
@@ -365,7 +377,8 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
             sf_n++;
         }
 
-        for (u32 i = 0; i < f->v->sf_count && i < MEDIA_SF_MAX; ++i) {
+        u32 sf_cap = Min(f->v->sf_count, (u32)MEDIA_SF_MAX);
+        for (u32 i = 0; i < sf_cap; ++i) {
             const MediaSoundFontEntry *e = &f->v->sf_entries[i];
             if (ge && mp_path_eq(ge->path, e->path)) continue;
             b32 is_ovr = (f->v->track_sf_is_override && mp_path_eq(f->v->track_sf_override_ref, e->path)) ? 1 : 0;
@@ -607,7 +620,7 @@ static void mp_draw_transport(App *app, AppState *st, MpFrame *f) {
 
     f32 prev_vol = st->volume;
     UIWidget *vol_sl = ui_slider(app, "mp_vol", &st->volume, 0.0f, 1.0f);
-    vol_sl->width = ui_px((f->win_w < 780) ? 80.0f : 114.0f);
+    vol_sl->width = ui_px((f->win_w < 480) ? 48.0f : (f->win_w < 780) ? 80.0f : 114.0f);
     vol_sl->height = ui_px((f32)f->ctrl_h);
     vol_sl->flags |= UI_NO_TEXT;
     vol_sl->accent = st->muted ? f->th->border : f->th->accent_fill;

@@ -30,6 +30,8 @@ extern int   backend_init(int headless, int win_w, int win_h);
 extern void  backend_shutdown(void);
 extern void  backend_pump_events(void);
 extern int   backend_event_fd(void);
+extern void  backend_wake(void);
+extern void  backend_set_live_repaint(void (*fn)(void *ctx), void *ctx);
 extern void  backend_wait_events(int timeout_ms);
 extern int   backend_has_vsync(void);
 extern void  backend_sync_window(const FrameOutput *out);
@@ -167,6 +169,40 @@ extern void app_shutdown(void *state);
 
 static volatile i32 g_running = 1;
 static const char *g_app_dir = "apps/demo";
+
+typedef struct {
+    void       *state;
+    Arena      *arena;
+    u8         *arena_mem;
+    DrawStream *ds;
+    double      last_sec;
+} ExportLiveRepaintCtx;
+
+static double now_sec(void);
+
+static void export_live_repaint(void *vctx) {
+    ExportLiveRepaintCtx *ctx = (ExportLiveRepaintCtx *)vctx;
+    if (!g_rt.running || !g_running) return;
+    if (!ctx || !ctx->state || !ctx->arena || !ctx->arena_mem || !ctx->ds) return;
+    double now = now_sec();
+    if (ctx->last_sec > 0.0 && (now - ctx->last_sec) < 0.008) return;
+    float dt = (ctx->last_sec > 0.0) ? (float)(now - ctx->last_sec) : 0.016f;
+    if (dt < 0.0f) dt = 0.0f;
+    if (dt > 0.1f) dt = 0.1f;
+    ctx->last_sec = now;
+    FrameInput in;
+    MemoryZero(&in, sizeof(in));
+    input_prefill_frame(&in, dt);
+    *ctx->arena = arena_from_buffer(ctx->arena_mem, FRAME_ARENA_SIZE);
+    FrameOutput out = app_step(ctx->state, ctx->arena, ctx->ds, in);
+    if (out.did_draw) {
+        Vec2 mp;
+        mp.x = in.mouse_x;
+        mp.y = in.mouse_y;
+        backend_present(ctx->ds, &out, mp, g_rt.win_w, g_rt.win_h);
+    }
+    input_commit_frame(&in);
+}
 
 static double now_sec(void) {
     return (double)os_now_ns() * 1e-9;
@@ -311,7 +347,7 @@ int main(int argc, char **argv) {
                           argv[0], argv[0], argv[0]);
             goto cleanup;
         } else if (startup_paths && (end_opts || argv[i][0] != '-') &&
-                   startup_path_count < (u32)argc) {
+                   argv[i][0] != '\0' && startup_path_count < (u32)argc) {
             startup_paths[startup_path_count++] = argv[i];
         }
     }
@@ -337,18 +373,24 @@ int main(int argc, char **argv) {
     if ((!headless || opt_force_instance) && !opt_new_instance && app_name[0]) {
         u32 forward_count = startup_path_count;
         if (forward_count > (u32)INSTANCE_MAX_PATHS) forward_count = (u32)INSTANCE_MAX_PATHS;
+        const char *forward_dir = media_dir_arg;
         usize inst_len = 0;
-        for (u32 tries = 0; tries <= forward_count; ++tries) {
-            inst_len = instance_encode(NULL, 0, media_dir_arg,
+        for (;;) {
+            inst_len = instance_encode(NULL, 0, forward_dir,
                                        (const char *const *)startup_paths, forward_count);
             if (inst_len > 0) break;
             if (forward_count == 0u) break;
             forward_count--;
         }
+        if (inst_len == 0 && forward_dir) {
+            forward_dir = NULL;
+            inst_len = instance_encode(NULL, 0, NULL,
+                                       (const char *const *)startup_paths, 0u);
+        }
         if (inst_len > 0 && inst_len <= (usize)OS_INSTANCE_MSG_MAX) {
             instance_buf = (u8 *)os_mem_alloc(inst_len);
             if (instance_buf &&
-                instance_encode(instance_buf, inst_len, media_dir_arg,
+                instance_encode(instance_buf, inst_len, forward_dir,
                                 (const char *const *)startup_paths, forward_count) == inst_len) {
                 char inst_err[128];
                 int inst_res = os_instance_try_forward_or_claim(app_name, instance_buf, inst_len,
@@ -375,6 +417,11 @@ int main(int argc, char **argv) {
     g_rt.win_h = win_h;
     g_rt.start_time_ns = start_ns;
     g_rt.running = 1;
+    {
+        const char *display_title = (meta->mpris_identity && meta->mpris_identity[0])
+            ? meta->mpris_identity : app_name;
+        s8_copy_z(s8_from_cstr(display_title), g_rt.guest.app_title, sizeof(g_rt.guest.app_title));
+    }
     cstr_fmt(g_rt.app_dir, sizeof(g_rt.app_dir), "%s", g_app_dir);
     cstr_fmt(g_rt.app_c_path, sizeof(g_rt.app_c_path), "%s/app.c", g_app_dir);
     cstr_fmt(g_rt.app_state_path, sizeof(g_rt.app_state_path), "%s/app_state.h", g_app_dir);
@@ -433,6 +480,7 @@ int main(int argc, char **argv) {
     if (meta->media_init && meta->media_api) {
         meta->media_init(headless);
         media_ready = 1;
+        if (!headless && meta->media_set_wake_fn) meta->media_set_wake_fn(backend_wake);
         host.media = meta->media_api();
 #ifndef _WIN32
         if (!headless && meta->mpris_init) {
@@ -463,6 +511,7 @@ int main(int argc, char **argv) {
         ucfg.argv = argv;
         if (meta->updater_init(&ucfg)) {
             updater_ready = 1;
+            if (!headless && meta->updater_set_wake_fn) meta->updater_set_wake_fn(backend_wake);
             host.updater = meta->updater_api();
         }
     }
@@ -499,6 +548,13 @@ int main(int argc, char **argv) {
 
     app_init(state, ds, &host);
     app_ready = 1;
+    ExportLiveRepaintCtx live_ctx;
+    live_ctx.state = state;
+    live_ctx.arena = arena;
+    live_ctx.arena_mem = arena_mem;
+    live_ctx.ds = ds;
+    live_ctx.last_sec = 0.0;
+    if (!headless) backend_set_live_repaint(export_live_repaint, &live_ctx);
     if (media_dir_arg && meta->media_set_dir) {
         if (startup_media_view) startup_scan_base = startup_media_view->scan_revision;
         meta->media_set_dir(media_dir_arg);
@@ -526,6 +582,10 @@ int main(int argc, char **argv) {
 
         backend_pump_events();
         if (!g_rt.running) break; /* Window manager requested close. */
+        if (host_take_os_theme_changed()) {
+            if (meta->media_sync_os_theme) meta->media_sync_os_theme();
+            g_rt.force_redraw = 1;
+        }
         {
             b32 dh_active = 0, dh_paths_changed = 0;
             f32 dh_x = 0.0f, dh_y = 0.0f;
@@ -654,6 +714,8 @@ int main(int argc, char **argv) {
                 mp.y = in.mouse_y;
                 backend_present(ds, &out, mp, g_rt.win_w, g_rt.win_h);
                 did_present = 1;
+            } else if (frames_run == 0 && !headless) {
+                backend_activate_window();
             }
             input_commit_frame(&in);
             frames_run++;
@@ -683,6 +745,9 @@ int main(int argc, char **argv) {
 
     host_clear_dropped_paths();
 cleanup:
+    backend_set_live_repaint(NULL, NULL);
+    if (updater_ready && meta->updater_set_wake_fn) meta->updater_set_wake_fn(NULL);
+    if (media_ready && meta->media_set_wake_fn) meta->media_set_wake_fn(NULL);
     forwarded_pending_clear(&forwarded_pending);
     if (instance_srv) {
         os_instance_server_close(instance_srv);

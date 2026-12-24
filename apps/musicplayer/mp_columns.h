@@ -82,6 +82,7 @@ internal b32 mp_format_track_tooltip(const AppState *st, const MediaAPI *m, cons
     if (row->is_external) {
         sb_cstr(&sb, mp_t(st, MP_STR_TIP_TRACK_EXTERNAL));
     }
+    mp_utf8_trim_tail(out);
     return out[0] != '\0' ? 1 : 0;
 }
 
@@ -112,7 +113,8 @@ internal b32 mp_draw_col_menu(App *app, AppState *st, const MediaAPI *m, const M
 
     i32 custom_idx[8];
     i32 custom_n = 0;
-    for (i32 i = 0; i < (i32)v->custom_tag_key_count && custom_n < 8; ++i) {
+    i32 custom_cap = (i32)Min(v->custom_tag_key_count, (u32)MEDIA_CUSTOM_KEYS_CAP);
+    for (i32 i = 0; i < custom_cap && custom_n < 8; ++i) {
         if (v->custom_tag_keys[i][0]) custom_idx[custom_n++] = i;
     }
 

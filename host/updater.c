@@ -54,10 +54,12 @@ typedef struct {
     OsMutex        *mu;
     OsAsyncWorker  *worker;
     volatile i32    cancel_flag;
+    volatile i32    shutting_down;
     volatile u32    rev;
     u32             last_drawn_rev;
     b32             initialized;
     b32             boot_confirmed;
+    b32             swapping;
     b32             have_pubkey1;
     b32             have_pubkey2;
     u8              pubkey1[32];
@@ -74,8 +76,10 @@ typedef struct {
     b32             active_from_downgrade;
     ParsedManifest  manifest;
     UpdaterView     view;
+    UpdaterView     ui_view;
     int             orig_argc;
     char          **orig_argv;
+    void          (*wake_fn)(void);
 } UpdaterRuntime;
 
 static UpdaterRuntime g_upd;
@@ -396,7 +400,16 @@ static void load_user_config_locked(const char *default_url, const char *fallbac
 
 /* --- Boot Healthcheck & Automatic Crash-Loop Rollback --- */
 
-static void relaunch_exe_direct(const char *exe_path, int orig_argc, char **orig_argv) {
+static void updater_refresh_ui_view(void) {
+    if (!g_upd.initialized || !g_upd.mu) return;
+    os_mutex_lock(g_upd.mu);
+    g_upd.ui_view = g_upd.view;
+    os_mutex_unlock(g_upd.mu);
+}
+
+static b32 relaunch_exe_direct(const char *exe_path, int orig_argc, char **orig_argv,
+                               char *err_buf, usize err_cap) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
 #ifdef _WIN32
     char pid_s[32];
     cstr_fmt(pid_s, sizeof(pid_s), "%llu", os_pid());
@@ -414,8 +427,19 @@ static void relaunch_exe_direct(const char *exe_path, int orig_argc, char **orig
     }
     argv_buf[n] = NULL;
     char err[128];
-    os_spawn_detached(exe_path, argv_buf, err, sizeof(err));
-    os_exit_immediate(0);
+    err[0] = '\0';
+    for (i32 attempt = 0; attempt < 3; ++attempt) {
+        if (attempt > 0) os_sleep_ms(100);
+        err[0] = '\0';
+        if (os_spawn_detached(exe_path, argv_buf, err, sizeof(err))) {
+            os_exit_immediate(0);
+            return 1;
+        }
+    }
+    if (err_buf && err_cap > 0) {
+        cstr_fmt(err_buf, err_cap, "%s", err[0] ? err : "Failed relaunching updated executable");
+    }
+    return 0;
 #else
     char *argv_buf[32];
     i32 n = 0;
@@ -429,7 +453,10 @@ static void relaunch_exe_direct(const char *exe_path, int orig_argc, char **orig
     }
     argv_buf[n] = NULL;
     os_exec_replace(exe_path, argv_buf);
-    os_exit_immediate(1);
+    if (err_buf && err_cap > 0) {
+        cstr_fmt(err_buf, err_cap, "Failed replacing process with updated executable");
+    }
+    return 0;
 #endif
 }
 
@@ -487,13 +514,15 @@ void updater_boot_begin(const char *app_name, const char *current_version,
     if (attempts >= UPDATER_ROLLBACK_MAX_TRIES && old_exe[0] && os_file_exists(old_exe)) {
         /* New version failed to reach healthy startup twice — roll back automatically! */
         char bad_exe[OS_PATH_MAX];
-        cstr_fmt(bad_exe, sizeof(bad_exe), "%s.bad", g_boot_exe_path);
-        os_file_remove(bad_exe);
+        usize bad_len = cstr_fmt(bad_exe, sizeof(bad_exe), "%s.bad", g_boot_exe_path);
+        b32 bad_ok = (bad_len > 0 && bad_len < sizeof(bad_exe));
+        if (bad_ok) os_file_remove(bad_exe);
         b32 swapped = 0;
 #ifdef _WIN32
-        if (os_file_rename(g_boot_exe_path, bad_exe)) {
+        if (bad_ok && os_file_rename(g_boot_exe_path, bad_exe)) {
             if (os_file_rename(old_exe, g_boot_exe_path)) {
                 swapped = 1;
+                os_notify_file_changed(g_boot_exe_path);
                 os_file_remove_or_defer(bad_exe);
             } else {
                 os_file_rename(bad_exe, g_boot_exe_path);
@@ -505,7 +534,9 @@ void updater_boot_begin(const char *app_name, const char *current_version,
             swapped = 1;
         }
 #endif
-        os_file_remove(pend_path);
+        if (swapped || !os_file_exists(old_exe)) {
+            os_file_remove(pend_path);
+        }
         if (swapped) {
             add_version_quarantine(app_name, to_ver);
             char notice_path[OS_PATH_MAX];
@@ -514,7 +545,9 @@ void updater_boot_begin(const char *app_name, const char *current_version,
                 i32 nn = cstr_fmt(nb, sizeof(nb), "rolled_back_from=%s\n", to_ver);
                 if (nn > 0) os_file_write_atomic(notice_path, nb, (usize)nn);
             }
-            relaunch_exe_direct(g_boot_exe_path, argc, argv);
+            if (!relaunch_exe_direct(g_boot_exe_path, argc, argv, NULL, 0)) {
+                os_exit_immediate(1);
+            }
         }
         return;
     }
@@ -834,6 +867,12 @@ static b32 verify_exe_magic(const u8 *data, usize len) {
 
 static void bump_rev_locked(void) {
     g_upd.view.revision = __atomic_add_fetch(&g_upd.rev, 1, __ATOMIC_RELEASE);
+    void (*wake)(void) = __atomic_load_n(&g_upd.wake_fn, __ATOMIC_ACQUIRE);
+    if (wake) wake();
+}
+
+void updater_set_wake_fn(void (*fn)(void)) {
+    __atomic_store_n(&g_upd.wake_fn, fn, __ATOMIC_RELEASE);
 }
 
 static void dl_progress_cb(u64 received, u64 total, void *ctx) {
@@ -1265,10 +1304,11 @@ static void run_download_job(void) {
     ParsedManifest pm;
 
     os_mutex_lock(g_upd.mu);
-    if (!g_upd.has_manifest) {
+    if (!g_upd.has_manifest || g_upd.swapping) {
         os_mutex_unlock(g_upd.mu);
         return;
     }
+    g_upd.staged_ready = 0;
     pm = g_upd.manifest;
     const char *src_u = g_upd.active_base_url[0] ? g_upd.active_base_url
                       : (g_upd.view.active_source_url[0] ? g_upd.view.active_source_url : g_upd.view.feed_url);
@@ -1322,6 +1362,7 @@ static void run_download_job(void) {
 
     if (!raw_bin) {
         os_mutex_lock(g_upd.mu);
+        g_upd.staged_ready = 0;
         g_upd.view.state = cancelled ? UPDATER_AVAILABLE : UPDATER_ERROR;
         if (!cancelled) s8_copy_z(s8_from_cstr(err), g_upd.view.error, sizeof(g_upd.view.error));
         bump_rev_locked();
@@ -1337,13 +1378,24 @@ static void run_download_job(void) {
     os_mutex_unlock(g_upd.mu);
 
     char staged[OS_PATH_MAX];
-    cstr_fmt(staged, sizeof(staged), "%s.new.%llu", exe_path, os_pid());
+    usize staged_len = cstr_fmt(staged, sizeof(staged), "%s.new.%llu", exe_path, os_pid());
+    if (staged_len == 0 || staged_len >= sizeof(staged)) {
+        os_mem_free(raw_bin);
+        os_mutex_lock(g_upd.mu);
+        g_upd.staged_ready = 0;
+        g_upd.view.state = UPDATER_ERROR;
+        cstr_fmt(g_upd.view.error, sizeof(g_upd.view.error), "Executable path too long for staging");
+        bump_rev_locked();
+        os_mutex_unlock(g_upd.mu);
+        return;
+    }
     b32 wrote = os_file_write_all(staged, raw_bin, raw_len) && os_file_make_executable(staged);
     os_mem_free(raw_bin);
 
     if (!wrote) {
         os_file_remove(staged);
         os_mutex_lock(g_upd.mu);
+        g_upd.staged_ready = 0;
         g_upd.view.state = UPDATER_ERROR;
         cstr_fmt(g_upd.view.error, sizeof(g_upd.view.error), "Failed staging new binary");
         bump_rev_locked();
@@ -1352,6 +1404,11 @@ static void run_download_job(void) {
     }
 
     os_mutex_lock(g_upd.mu);
+    if (g_upd.swapping) {
+        os_mutex_unlock(g_upd.mu);
+        os_file_remove(staged);
+        return;
+    }
     if (g_upd.staged_path[0] && !cstr_eq(g_upd.staged_path, staged)) {
         os_file_remove(g_upd.staged_path);
     }
@@ -1367,8 +1424,8 @@ static void run_download_job(void) {
 
 static void updater_worker_fn(const void *req_ptr, void *ctx) {
     (void)ctx;
+    if (__atomic_load_n(&g_upd.shutting_down, __ATOMIC_ACQUIRE)) return;
     UpdaterJobKind kind = *(const UpdaterJobKind *)req_ptr;
-    __atomic_store_n(&g_upd.cancel_flag, 0, __ATOMIC_RELEASE);
     if (kind == UPD_JOB_CHECK) run_check_job();
     else if (kind == UPD_JOB_DOWNLOAD) run_download_job();
 }
@@ -1378,11 +1435,15 @@ static void updater_worker_fn(const void *req_ptr, void *ctx) {
 b32 updater_commit_staged_swap(char *err_buf, usize err_cap) {
     if (err_buf && err_cap > 0) err_buf[0] = '\0';
     os_mutex_lock(g_upd.mu);
-    if (!g_upd.staged_ready || !g_upd.staged_path[0] || !g_upd.exe_path[0]) {
+    if (g_upd.swapping || !g_upd.staged_ready || !g_upd.staged_path[0] || !g_upd.exe_path[0]) {
+        b32 busy = g_upd.swapping;
         os_mutex_unlock(g_upd.mu);
-        if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "No staged update ready");
+        if (err_buf && err_cap > 0) {
+            cstr_fmt(err_buf, err_cap, busy ? "Update swap already in progress" : "No staged update ready");
+        }
         return 0;
     }
+    g_upd.swapping = 1;
     char staged[OS_PATH_MAX];
     char exe_path[OS_PATH_MAX];
     char cur_ver[32];
@@ -1395,10 +1456,11 @@ b32 updater_commit_staged_swap(char *err_buf, usize err_cap) {
     s8_copy_z(s8_from_cstr(g_upd.app_name), app_name, sizeof(app_name));
     os_mutex_unlock(g_upd.mu);
 
+    b32 ok = 0;
     char old_exe[OS_PATH_MAX];
     if (!updater_old_path(exe_path, old_exe)) {
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Executable path too long for backup");
-        return 0;
+        goto done;
     }
 
     /* Write boot health-check marker BEFORE swapping so a boot crash triggers automatic rollback. */
@@ -1421,14 +1483,15 @@ b32 updater_commit_staged_swap(char *err_buf, usize err_cap) {
     if (!os_file_rename(exe_path, old_exe)) {
         if (pend_path[0]) os_file_remove(pend_path);
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Failed renaming running executable to .old");
-        return 0;
+        goto done;
     }
     if (!os_file_rename(staged, exe_path)) {
         os_file_rename(old_exe, exe_path);
         if (pend_path[0]) os_file_remove(pend_path);
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Failed moving staged binary into place");
-        return 0;
+        goto done;
     }
+    os_notify_file_changed(exe_path);
 #else
     /* Linux/BSD: hardlink backup to .old, falling back to full copy on FAT32/exFAT/NFS/FUSE. */
     if (!os_file_hardlink(exe_path, old_exe)) {
@@ -1442,36 +1505,49 @@ b32 updater_commit_staged_swap(char *err_buf, usize err_cap) {
             os_file_remove(old_exe);
             if (pend_path[0]) os_file_remove(pend_path);
             if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Failed backing up current executable to .old");
-            return 0;
+            goto done;
         }
     }
     if (!os_file_rename(staged, exe_path)) {
         os_file_remove(old_exe);
         if (pend_path[0]) os_file_remove(pend_path);
         if (err_buf && err_cap > 0) cstr_fmt(err_buf, err_cap, "Atomic rename failed");
-        return 0;
+        goto done;
     }
     os_file_make_executable(exe_path);
 #endif
+    ok = 1;
 
+done:
     os_mutex_lock(g_upd.mu);
-    g_upd.staged_ready = 0;
-    g_upd.staged_path[0] = '\0';
-    bump_rev_locked();
+    g_upd.swapping = 0;
+    if (ok) {
+        g_upd.staged_ready = 0;
+        g_upd.staged_path[0] = '\0';
+        bump_rev_locked();
+    }
     os_mutex_unlock(g_upd.mu);
-    return 1;
+    return ok;
 }
 
 /* --- Public API --- */
 
 void updater_check_now(void) {
     if (!g_upd.initialized || !g_upd.worker) return;
+    if (__atomic_load_n(&g_upd.shutting_down, __ATOMIC_ACQUIRE)) return;
+    __atomic_store_n(&g_upd.cancel_flag, 0, __ATOMIC_RELEASE);
     UpdaterJobKind k = UPD_JOB_CHECK;
     os_worker_submit(g_upd.worker, &k);
 }
 
 void updater_download(void) {
     if (!g_upd.initialized || !g_upd.worker) return;
+    if (__atomic_load_n(&g_upd.shutting_down, __ATOMIC_ACQUIRE)) return;
+    os_mutex_lock(g_upd.mu);
+    b32 busy = g_upd.swapping;
+    os_mutex_unlock(g_upd.mu);
+    if (busy) return;
+    __atomic_store_n(&g_upd.cancel_flag, 0, __ATOMIC_RELEASE);
     UpdaterJobKind k = UPD_JOB_DOWNLOAD;
     os_worker_submit(g_upd.worker, &k);
 }
@@ -1489,10 +1565,18 @@ void updater_apply_and_restart(void) {
         g_upd.view.state = UPDATER_ERROR;
         s8_copy_z(s8_from_cstr(err), g_upd.view.error, sizeof(g_upd.view.error));
         bump_rev_locked();
+        g_upd.ui_view = g_upd.view;
         os_mutex_unlock(g_upd.mu);
         return;
     }
-    relaunch_exe_direct(g_upd.exe_path, g_upd.orig_argc, g_upd.orig_argv);
+    if (!relaunch_exe_direct(g_upd.exe_path, g_upd.orig_argc, g_upd.orig_argv, err, sizeof(err))) {
+        os_mutex_lock(g_upd.mu);
+        g_upd.view.state = UPDATER_ERROR;
+        s8_copy_z(s8_from_cstr(err), g_upd.view.error, sizeof(g_upd.view.error));
+        bump_rev_locked();
+        g_upd.ui_view = g_upd.view;
+        os_mutex_unlock(g_upd.mu);
+    }
 }
 
 void updater_set_feed_url(const char *url) {
@@ -1507,7 +1591,7 @@ void updater_set_feed_url(const char *url) {
         g_upd.active_base_url[0] = '\0';
         g_upd.view.active_source_url[0] = '\0';
         g_upd.has_manifest = 0;
-        if (g_upd.staged_path[0]) {
+        if (!g_upd.swapping && g_upd.staged_path[0]) {
             os_file_remove(g_upd.staged_path);
             g_upd.staged_path[0] = '\0';
         }
@@ -1521,6 +1605,7 @@ void updater_set_feed_url(const char *url) {
     }
     save_user_config_locked();
     bump_rev_locked();
+    g_upd.ui_view = g_upd.view;
     os_mutex_unlock(g_upd.mu);
 }
 
@@ -1530,6 +1615,7 @@ void updater_set_auto_check(b32 enabled) {
     g_upd.view.auto_check = enabled ? 1 : 0;
     save_user_config_locked();
     bump_rev_locked();
+    g_upd.ui_view = g_upd.view;
     os_mutex_unlock(g_upd.mu);
 }
 
@@ -1540,6 +1626,7 @@ void updater_set_access_token(const char *token) {
     g_upd.view.error[0] = '\0';
     save_user_config_locked();
     bump_rev_locked();
+    g_upd.ui_view = g_upd.view;
     os_mutex_unlock(g_upd.mu);
 }
 
@@ -1592,8 +1679,9 @@ b32 updater_init(const UpdaterConfig *cfg) {
 
     g_upd.initialized = 1;
     g_upd.view.revision = __atomic_add_fetch(&g_upd.rev, 1, __ATOMIC_RELEASE);
+    g_upd.ui_view = g_upd.view;
 
-    g_upd_api.view = &g_upd.view;
+    g_upd_api.view = &g_upd.ui_view;
     g_upd_api.check_now = updater_check_now;
     g_upd_api.download = updater_download;
     g_upd_api.cancel = updater_cancel;
@@ -1620,6 +1708,7 @@ b32 updater_init(const UpdaterConfig *cfg) {
 
 void updater_shutdown(void) {
     if (!g_upd.initialized) return;
+    __atomic_store_n(&g_upd.shutting_down, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_upd.cancel_flag, 1, __ATOMIC_RELEASE);
     if (g_upd.worker) {
         os_worker_destroy(g_upd.worker);
@@ -1637,7 +1726,9 @@ void updater_shutdown(void) {
 }
 
 const UpdaterAPI *updater_api(void) {
-    return g_upd.initialized ? &g_upd_api : NULL;
+    if (!g_upd.initialized) return NULL;
+    updater_refresh_ui_view();
+    return &g_upd_api;
 }
 
 void updater_fill_view(UpdaterView *out) {
@@ -1657,6 +1748,9 @@ u32 updater_revision(void) {
 
 b32 updater_needs_redraw(void) {
     u32 r = updater_revision();
+    if (g_upd.initialized && r != g_upd.ui_view.revision) {
+        updater_refresh_ui_view();
+    }
     if (r != g_upd.last_drawn_rev) {
         g_upd.last_drawn_rev = r;
         return 1;

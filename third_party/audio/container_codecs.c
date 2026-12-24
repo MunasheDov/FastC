@@ -50,12 +50,21 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
+
+#define CC_MAX_DURATION_SEC (86400.0 * 30.0)
+
+static f64 cc_sanitize_duration(f64 d) {
+    if (!isfinite(d) || d <= 0.0) return 0.0;
+    if (d > CC_MAX_DURATION_SEC) return CC_MAX_DURATION_SEC;
+    return d;
+}
 
 /* Expose stb_vorbis pushdata declarations (single implementation lives in codecs_impl.c). */
 #define STB_VORBIS_HEADER_ONLY
@@ -614,10 +623,8 @@ static void cc_parse_vorbis_comments(const u8 *data, usize len, MediaCodecTags *
  * ============================================================================ */
 
 static u32 cc_ogg_crc32_table[256];
-static b32 cc_ogg_crc32_ready = 0;
 
-static void cc_ogg_crc32_init(void) {
-    if (cc_ogg_crc32_ready) return;
+static void cc_ogg_crc32_fill(void) {
     for (u32 i = 0u; i < 256u; ++i) {
         u32 r = i << 24;
         for (int b = 0; b < 8; ++b) {
@@ -625,8 +632,26 @@ static void cc_ogg_crc32_init(void) {
         }
         cc_ogg_crc32_table[i] = r;
     }
-    cc_ogg_crc32_ready = 1;
 }
+
+#ifdef _WIN32
+static INIT_ONCE g_cc_ogg_crc_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK cc_ogg_crc32_once_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    cc_ogg_crc32_fill();
+    return TRUE;
+}
+static void cc_ogg_crc32_init(void) {
+    InitOnceExecuteOnce(&g_cc_ogg_crc_once, cc_ogg_crc32_once_cb, NULL, NULL);
+}
+#else
+static pthread_once_t g_cc_ogg_crc_once = PTHREAD_ONCE_INIT;
+static void cc_ogg_crc32_init(void) {
+    pthread_once(&g_cc_ogg_crc_once, cc_ogg_crc32_fill);
+}
+#endif
 
 static u32 cc_ogg_crc32(const u8 *data, usize len) {
     cc_ogg_crc32_init();
@@ -755,17 +780,35 @@ static void cc_builtin_opus_destroy(OpusDecoderHandle *st) {
     opus_decoder_destroy((OpusDecoder *)st);
 }
 
-static b32 cc_load_opus(void) {
-    if (!g_cc_opus.ok) {
-        g_cc_opus.attempted    = 1;
-        g_cc_opus.create       = cc_builtin_opus_create;
-        g_cc_opus.decode_float = cc_builtin_opus_decode_float;
-        g_cc_opus.ctl          = cc_builtin_opus_ctl;
-        g_cc_opus.destroy      = cc_builtin_opus_destroy;
-        g_cc_opus.ok           = 1;
-    }
-    return 1;
+static void cc_builtin_opus_init_fill(void) {
+    g_cc_opus.attempted    = 1;
+    g_cc_opus.create       = cc_builtin_opus_create;
+    g_cc_opus.decode_float = cc_builtin_opus_decode_float;
+    g_cc_opus.ctl          = cc_builtin_opus_ctl;
+    g_cc_opus.destroy      = cc_builtin_opus_destroy;
+    g_cc_opus.ok           = 1;
 }
+
+#ifdef _WIN32
+static INIT_ONCE g_cc_builtin_opus_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK cc_builtin_opus_once_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    cc_builtin_opus_init_fill();
+    return TRUE;
+}
+static b32 cc_load_opus(void) {
+    InitOnceExecuteOnce(&g_cc_builtin_opus_once, cc_builtin_opus_once_cb, NULL, NULL);
+    return g_cc_opus.ok;
+}
+#else
+static pthread_once_t g_cc_builtin_opus_once = PTHREAD_ONCE_INIT;
+static b32 cc_load_opus(void) {
+    pthread_once(&g_cc_builtin_opus_once, cc_builtin_opus_init_fill);
+    return g_cc_opus.ok;
+}
+#endif
 #elif defined(_WIN32)
 static INIT_ONCE g_cc_opus_once = INIT_ONCE_STATIC_INIT;
 static BOOL CALLBACK cc_opus_init_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
@@ -1452,12 +1495,11 @@ static b32 cc_probe_mp4(FILE *fp, const u8 *buf, usize got, u64 file_size,
     /* Locate 'moov' across top-level boxes (handles faststart AND tail-moov). */
     u64 pos = 0u;
     u64 moov_pay = 0u, moov_end = 0u;
-    b32 found_ftyp = 0, found_moov = 0;
+    b32 found_moov = 0;
     for (int i = 0; i < 256 && pos + 8u <= limit; ++i) {
         u32 tp = 0u;
         u64 hsz = 0u, sz = 0u;
         if (!cc_mp4_read_box_hdr(fp, buf, got, pos, limit, &tp, &hsz, &sz)) break;
-        if (tp == cc_fourcc('f', 't', 'y', 'p')) found_ftyp = 1;
         if (tp == cc_fourcc('m', 'o', 'o', 'v')) {
             moov_pay = pos + hsz;
             moov_end = pos + sz;
@@ -1466,7 +1508,7 @@ static b32 cc_probe_mp4(FILE *fp, const u8 *buf, usize got, u64 file_size,
         }
         pos += sz;
     }
-    if (!found_moov) return found_ftyp;
+    if (!found_moov) return 0;
 
     f64 mvhd_dur = 0.0;
     f64 audio_dur = 0.0;
@@ -1516,11 +1558,11 @@ static b32 cc_probe_mp4(FILE *fp, const u8 *buf, usize got, u64 file_size,
                 if (ver == 0u && rd >= 20u) {
                     u32 ts = cc_rd_u32_be(mh + 12);
                     u32 dr = cc_rd_u32_be(mh + 16);
-                    if (ts > 0u) mvhd_dur = (f64)dr / (f64)ts;
+                    if (ts > 0u) mvhd_dur = cc_sanitize_duration((f64)dr / (f64)ts);
                 } else if (ver == 1u && rd >= 32u) {
                     u32 ts = cc_rd_u32_be(mh + 20);
                     u64 dr = cc_rd_u64_be(mh + 24);
-                    if (ts > 0u) mvhd_dur = (f64)dr / (f64)ts;
+                    if (ts > 0u) mvhd_dur = cc_sanitize_duration((f64)dr / (f64)ts);
                 }
             }
         } else if (tp == cc_fourcc('t', 'r', 'a', 'k')) {
@@ -1568,11 +1610,11 @@ static b32 cc_probe_mp4(FILE *fp, const u8 *buf, usize got, u64 file_size,
                 if (ver == 0u && rd >= 20u) {
                     u32 ts = cc_rd_u32_be(mh + 12);
                     u32 dr = cc_rd_u32_be(mh + 16);
-                    if (ts > 0u) cur_mdhd_dur = (f64)dr / (f64)ts;
+                    if (ts > 0u) cur_mdhd_dur = cc_sanitize_duration((f64)dr / (f64)ts);
                 } else if (ver == 1u && rd >= 32u) {
                     u32 ts = cc_rd_u32_be(mh + 20);
                     u64 dr = cc_rd_u64_be(mh + 24);
-                    if (ts > 0u) cur_mdhd_dur = (f64)dr / (f64)ts;
+                    if (ts > 0u) cur_mdhd_dur = cc_sanitize_duration((f64)dr / (f64)ts);
                 }
             }
         } else if (tp == cc_fourcc('h', 'd', 'l', 'r') && pend - pstart >= 12u) {
@@ -1593,8 +1635,8 @@ static b32 cc_probe_mp4(FILE *fp, const u8 *buf, usize got, u64 file_size,
     if (out_tags) ctag_finalize_album_artist(out_tags, album_artist);
     if (!have_audio && mvhd_dur <= 0.0) return 0;
     if (out_dur) {
-        f64 d = (have_audio && audio_dur > 0.0) ? audio_dur : mvhd_dur;
-        *out_dur = d > 0.0 ? (f32)d : 0.0f;
+        f64 d = cc_sanitize_duration((have_audio && audio_dur > 0.0) ? audio_dur : mvhd_dur);
+        *out_dur = (f32)d;
     }
     if (out_sr) {
         *out_sr = (audio_sr > 0u) ? audio_sr : CC_OUT_RATE;
@@ -1692,8 +1734,10 @@ static b32 cc_mp4_seek_sample(CcMp4Table *t, u32 target_sample) {
 }
 
 static u32 cc_mp4_sec_to_sample(const CcMp4Table *t, f32 pos_sec) {
-    if (pos_sec <= 0.0f || t->timescale == 0u || !t->stts || t->stts_count == 0u) return 0u;
-    u64 target_ts = (u64)((f64)pos_sec * (f64)t->timescale + 0.5);
+    if (!isfinite(pos_sec) || pos_sec <= 0.0f || t->timescale == 0u || !t->stts || t->stts_count == 0u) return 0u;
+    f64 scaled = (f64)pos_sec * (f64)t->timescale + 0.5;
+    if (!isfinite(scaled) || scaled <= 0.0) return 0u;
+    u64 target_ts = (scaled >= 1e18) ? 1000000000000000000ULL : (u64)scaled;
     u64 ts_acc = 0u;
     u32 s_acc = 0u;
     for (u32 i = 0u; i < t->stts_count; ++i) {
@@ -2498,7 +2542,7 @@ static b32 cc_mkv_parse_header(FILE *fp, const u8 *buf, usize got, u64 file_size
     free(trk_priv);
 
     if (raw_dur > 0.0) {
-        mi->duration_sec = raw_dur * ((f64)mi->ts_scale_ns * 1e-9);
+        mi->duration_sec = cc_sanitize_duration(raw_dur * ((f64)mi->ts_scale_ns * 1e-9));
     } else if (fp && mi->seg_end > mi->seg_data_off + 16u) {
         /* Fallback for streamed / MediaRecorder WebM files that omit Info.Duration:
          * scan the last 256 KiB of the Segment for the final Cluster Timestamp (0xE7). */
@@ -2557,7 +2601,7 @@ static b32 cc_mkv_parse_header(FILE *fp, const u8 *buf, usize got, u64 file_size
                     if (got_ts) {
                         i64 total_ts = (i64)cl_ts + max_rel;
                         if (total_ts > 0) {
-                            mi->duration_sec = (f64)total_ts * ((f64)mi->ts_scale_ns * 1e-9);
+                            mi->duration_sec = cc_sanitize_duration((f64)total_ts * ((f64)mi->ts_scale_ns * 1e-9));
                         }
                     }
                 }
@@ -2890,7 +2934,7 @@ static i32 cc_ogg_opus_fill(ContainerDecoder *d) {
 }
 
 static b32 cc_ogg_opus_seek(ContainerDecoder *d, f32 pos_sec) {
-    if (pos_sec < 0.0f) pos_sec = 0.0f;
+    if (!isfinite(pos_sec) || pos_sec < 0.0f) pos_sec = 0.0f;
     if (d->duration_sec > 0.0f && pos_sec > d->duration_sec) pos_sec = d->duration_sec;
 
     i64 target_gran = (i64)d->opus_preskip + (i64)((f64)pos_sec * 48000.0 + 0.5);
@@ -3381,7 +3425,11 @@ static i32 cc_mkv_fill(ContainerDecoder *d) {
         if (d->codec == CC_CODEC_PCM_INT_LE || d->codec == CC_CODEC_PCM_FLOAT_LE) {
             u32 ch = d->src_channels > 0u ? d->src_channels : 2u;
             u32 bps = d->mkv.bit_depth > 0u ? (d->mkv.bit_depth / 8u) : 2u;
-            if (bps == 0u) bps = 2u;
+            if (d->codec == CC_CODEC_PCM_FLOAT_LE) {
+                if (bps != 4u && bps != 8u) continue;
+            } else if (bps < 1u || bps > 4u) {
+                bps = 2u;
+            }
             usize frame_bytes = (usize)ch * (usize)bps;
             i32 nframes = (i32)(plen / frame_bytes);
             if (nframes <= 0) continue;
@@ -3420,7 +3468,7 @@ static i32 cc_mkv_fill(ContainerDecoder *d) {
 }
 
 static b32 cc_mkv_seek(ContainerDecoder *d, f32 pos_sec) {
-    if (pos_sec < 0.0f) pos_sec = 0.0f;
+    if (!isfinite(pos_sec) || pos_sec < 0.0f) pos_sec = 0.0f;
     if (d->duration_sec > 0.0f && pos_sec > d->duration_sec) pos_sec = d->duration_sec;
 
     u64 target_ns = (u64)((f64)pos_sec * 1e9);
@@ -3660,6 +3708,11 @@ static b32 cc_mkv_open(ContainerDecoder *d, const char *path) {
     }
 
     if (mi.codec == CC_CODEC_PCM_INT_LE || mi.codec == CC_CODEC_PCM_FLOAT_LE) {
+        if (mi.codec == CC_CODEC_PCM_FLOAT_LE && mi.bit_depth != 32u && mi.bit_depth != 64u) {
+            cc_mkv_info_free(&mi);
+            fclose(fp);
+            return 0;
+        }
         d->kind = CC_DEC_MKV;
         d->codec = mi.codec;
         d->fp = fp;
@@ -3702,7 +3755,7 @@ static b32 cc_mp4_posix_open(ContainerDecoder *d, const char *path) {
         return 0;
     }
     f32 dur = (tbl.timescale > 0u && tbl.duration_ts > 0u)
-        ? (f32)((f64)tbl.duration_ts / (f64)tbl.timescale) : 0.0f;
+        ? (f32)cc_sanitize_duration((f64)tbl.duration_ts / (f64)tbl.timescale) : 0.0f;
 
     if (tbl.codec_fourcc == cc_fourcc('O', 'p', 'u', 's')) {
         if (!cc_load_opus() || tbl.channels == 0u || tbl.channels > 2u) {
@@ -3838,7 +3891,7 @@ static i32 cc_mp4_posix_fill(ContainerDecoder *d) {
 }
 
 static b32 cc_mp4_posix_seek(ContainerDecoder *d, f32 pos_sec) {
-    if (pos_sec < 0.0f) pos_sec = 0.0f;
+    if (!isfinite(pos_sec) || pos_sec < 0.0f) pos_sec = 0.0f;
     if (d->duration_sec > 0.0f && pos_sec > d->duration_sec) pos_sec = d->duration_sec;
     u32 sample_idx = cc_mp4_sec_to_sample(&d->mp4, pos_sec);
     if (!cc_mp4_seek_sample(&d->mp4, sample_idx)) return 0;
@@ -3938,9 +3991,9 @@ static b32 cc_mf_open(ContainerDecoder *d, const char *path) {
     if (SUCCEEDED(reader->lpVtbl->GetPresentationAttribute(reader, MF_SOURCE_READER_MEDIASOURCE,
                                                            &cc_MF_PD_DURATION, &pv))) {
         if (pv.vt == VT_UI8 && pv.uhVal.QuadPart > 0u) {
-            d->duration_sec = (f32)((f64)pv.uhVal.QuadPart / 10000000.0);
+            d->duration_sec = (f32)cc_sanitize_duration((f64)pv.uhVal.QuadPart / 10000000.0);
         } else if (pv.vt == VT_I8 && pv.hVal.QuadPart > 0) {
-            d->duration_sec = (f32)((f64)pv.hVal.QuadPart / 10000000.0);
+            d->duration_sec = (f32)cc_sanitize_duration((f64)pv.hVal.QuadPart / 10000000.0);
         }
         g_cc_mf.PropVariantClear(&pv);
     }
@@ -4002,7 +4055,7 @@ static i32 cc_mf_fill(ContainerDecoder *d) {
 
 static b32 cc_mf_seek(ContainerDecoder *d, f32 pos_sec) {
     if (!d->mf_reader) return 0;
-    if (pos_sec < 0.0f) pos_sec = 0.0f;
+    if (!isfinite(pos_sec) || pos_sec < 0.0f) pos_sec = 0.0f;
     if (d->duration_sec > 0.0f && pos_sec > d->duration_sec) pos_sec = d->duration_sec;
     PROPVARIANT pv;
     memset(&pv, 0, sizeof(pv));
@@ -4079,6 +4132,8 @@ static b32 cc_ff_spawn(ContainerDecoder *d, f32 start_sec) {
         memcpy(path_arg, d->path_copy, plen + 1u);
     }
 
+    isize max_fd_sys = (isize)sysconf(_SC_OPEN_MAX);
+    i32 close_limit = (max_fd_sys >= 3 && max_fd_sys <= 4096) ? (i32)max_fd_sys : 4096;
     int fds[2];
     if (pipe(fds) != 0) return 0;
     pid_t pid = fork();
@@ -4096,6 +4151,9 @@ static b32 cc_ff_spawn(ContainerDecoder *d, f32 start_sec) {
             (void)dup2(devnull, STDIN_FILENO);
             (void)dup2(devnull, STDERR_FILENO);
             if (devnull > 2) close(devnull);
+        }
+        for (i32 fd = 3; fd < close_limit; ++fd) {
+            close(fd);
         }
         if (use_ss) {
             char *argv[] = {
@@ -4145,11 +4203,35 @@ static i32 cc_ff_read_exact(ContainerDecoder *d, f32 *out_stereo, i32 out_frames
     u8 *dst = (u8 *)out_stereo;
     usize got = 0u;
     u32 eintr_count = 0u;
+    u32 timeout_ms_left = 5000u;
     while (got < want) {
+        struct pollfd pfd;
+        pfd.fd = d->ff_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        i32 wait_ms = (timeout_ms_left > 250u) ? 250 : (i32)timeout_ms_left;
+        i32 pr = poll(&pfd, 1, wait_ms);
+        if (pr == 0) {
+            if (timeout_ms_left <= (u32)wait_ms) {
+                d->eof = 1;
+                break;
+            }
+            timeout_ms_left -= (u32)wait_ms;
+            continue;
+        }
+        if (pr < 0) {
+            if (errno == EINTR && eintr_count < 64u) {
+                eintr_count++;
+                continue;
+            }
+            d->eof = 1;
+            break;
+        }
         ssize_t n = read(d->ff_fd, dst + got, want - got);
         if (n > 0) {
             got += (usize)n;
             eintr_count = 0u;
+            timeout_ms_left = 5000u;
         } else if (n == 0) {
             d->eof = 1;
             break;
@@ -4258,6 +4340,7 @@ ContainerDecoder *container_decoder_open(const char *path, u8 fmt,
         container_decoder_close(d);
         return NULL;
     }
+    d->duration_sec = (f32)cc_sanitize_duration((f64)d->duration_sec);
     if (out_duration_sec) *out_duration_sec = d->duration_sec;
     if (out_sample_rate) *out_sample_rate = (d->src_rate > 0u) ? d->src_rate : CC_OUT_RATE;
     return d;
@@ -4265,6 +4348,7 @@ ContainerDecoder *container_decoder_open(const char *path, u8 fmt,
 
 b32 container_decoder_seek_sec(ContainerDecoder *dec, f32 pos_sec) {
     if (!dec) return 0;
+    if (!isfinite(pos_sec) || pos_sec < 0.0f) pos_sec = 0.0f;
     if (dec->kind == CC_DEC_OGG_OPUS) return cc_ogg_opus_seek(dec, pos_sec);
     if (dec->kind == CC_DEC_MKV) return cc_mkv_seek(dec, pos_sec);
 #ifdef _WIN32

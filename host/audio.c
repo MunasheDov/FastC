@@ -285,7 +285,7 @@ static void audio_backend_write(const f32 *samples, i32 frames) {
     static const f32 silence[512 * 2];
     i32 written = 0;
     int guard = 0;
-    while (written < frames && guard++ < 8) {
+    while (written < frames && guard++ < 64) {
         snd_pcm_sframes_t avail = g_alsa_api.avail(g_alsa);
         if (avail < 0) {
             g_audio.xruns++;
@@ -314,8 +314,8 @@ static void audio_backend_write(const f32 *samples, i32 frames) {
             }
             continue;
         }
+        if (w == 0) break;
         written += (i32)w;
-        if (w < chunk) break;
     }
     if (written < frames) g_audio.frames_dropped += (u64)(frames - written);
 }
@@ -358,7 +358,9 @@ static int oss_open_fd(void) {
 static i32 oss_write_f32(int fd, const f32 *samples, i32 frames) {
     i16 tmp[512 * HOST_AUDIO_CHANNELS];
     i32 written = 0;
-    while (written < frames) {
+    u32 eintr_count = 0u;
+    u32 guard = 0u;
+    while (written < frames && guard++ < 64u) {
         i32 n = frames - written;
         if (n > 512) n = 512;
         const f32 *src = samples + (usize)written * HOST_AUDIO_CHANNELS;
@@ -368,9 +370,13 @@ static i32 oss_write_f32(int fd, const f32 *samples, i32 frames) {
         usize bytes = (usize)n * HOST_AUDIO_CHANNELS * sizeof(i16);
         isize w = write(fd, tmp, bytes);
         if (w <= 0) {
-            if (w < 0 && errno == EINTR) continue;
+            if (w < 0 && errno == EINTR && eintr_count < 64u) {
+                eintr_count++;
+                continue;
+            }
             return -1;
         }
+        eintr_count = 0u;
         i32 wf = (i32)((usize)w / (HOST_AUDIO_CHANNELS * sizeof(i16)));
         if (wf <= 0) break;
         written += wf;
@@ -712,8 +718,7 @@ static int wasapi_dev_open(WasapiDev *w, REFERENCE_TIME dur, int set_thread_prio
 }
 
 static void wasapi_write_sample(BYTE *p, u16 bits, int is_float, f32 v) {
-    if (v > 1.0f) v = 1.0f;
-    else if (v < -1.0f) v = -1.0f;
+    v = audio_sanitize_sample(v, NULL);
     if (is_float) {
         memcpy(p, &v, 4);
     } else if (bits == 16) {
@@ -755,7 +760,7 @@ static i32 wasapi_dev_write(WasapiDev *w, const f32 *samples, i32 frames, int al
         }
         if (!w->client || !w->render || w->buf_frames == 0) {
             if (!headless_null) audio_pace_realtime(io_pace_next_ns, frames);
-            return frames;
+            return -1;
         }
     }
     if (!w->started) {
@@ -765,7 +770,7 @@ static i32 wasapi_dev_write(WasapiDev *w, const f32 *samples, i32 frames, int al
             if (!wasapi_dev_open(w, reopen_dur, 0)) {
                 if (io_last_reopen_ns) *io_last_reopen_ns = os_now_ns();
                 if (!headless_null) audio_pace_realtime(io_pace_next_ns, frames);
-                return frames;
+                return -1;
             }
         } else {
             w->started = 1;
@@ -780,8 +785,9 @@ static i32 wasapi_dev_write(WasapiDev *w, const f32 *samples, i32 frames, int al
 
     i32 consumed = 0;
     int guard = 0;
+    u32 zero_waits = 0u;
     int dev_lost = 0;
-    while (consumed < frames && guard++ < 64) {
+    while (consumed < frames && guard++ < 512) {
         UINT32 pad = 0;
         HRESULT hr = IAudioClient_GetCurrentPadding(w->client, &pad);
         if (FAILED(hr)) {
@@ -791,10 +797,15 @@ static i32 wasapi_dev_write(WasapiDev *w, const f32 *samples, i32 frames, int al
         u32 avail = (w->buf_frames > pad) ? (w->buf_frames - pad) : 0u;
         if (avail == 0u) {
             if (!allow_wait) break;
+            if (++zero_waits >= 20u) {
+                dev_lost = 1;
+                break;
+            }
             if (w->event) WaitForSingleObject(w->event, 100);
             else Sleep(8);
             continue;
         }
+        zero_waits = 0u;
         i32 src_rem = frames - consumed;
         u32 want = 0;
         if (fast_f32) {
@@ -857,12 +868,13 @@ static i32 wasapi_dev_write(WasapiDev *w, const f32 *samples, i32 frames, int al
         g_audio.xruns++;
         wasapi_dev_close(w, 0);
         /* One immediate reopen handles seamless hot-swap / BT A2DP<->SCO switch;
-         * if all endpoints are gone, throttle retries to 500ms. */
+         * if all endpoints are gone, throttle retries to 500ms and report offline. */
         if (!wasapi_dev_open(w, reopen_dur, 0)) {
             if (io_last_reopen_ns) *io_last_reopen_ns = os_now_ns();
             if (!headless_null) audio_pace_realtime(io_pace_next_ns, frames - consumed);
+            return -1;
         }
-        return frames;
+        return consumed;
     }
     return consumed;
 }
@@ -877,7 +889,8 @@ static int wasapi_open(void) {
 static void audio_backend_write(const f32 *samples, i32 frames) {
     i32 w = wasapi_dev_write(&g_wasapi, samples, frames, 0,
                              &g_wasapi_last_reopen_ns, 1, NULL, 2500000);
-    if (w < frames) g_audio.frames_dropped += (u64)(frames - w);
+    if (w < 0) g_audio.frames_dropped += (u64)(frames > 0 ? frames : 0);
+    else if (w < frames) g_audio.frames_dropped += (u64)(frames - w);
 }
 
 static void audio_backend_close(void) {
@@ -975,7 +988,20 @@ i32 host_audio_push(const f32 *samples, i32 frames, i32 channels) {
     if (!samples || frames <= 0 || channels < 1 || channels > 2) return 0;
     if (!g_audio.started) audio_init();
     audio_capture_push(samples, frames, channels);
-    audio_backend_write(samples, frames);
+    f32 clean[512 * HOST_AUDIO_CHANNELS];
+    i32 off = 0;
+    while (off < frames) {
+        i32 n = frames - off;
+        if (n > 512) n = 512;
+        for (i32 i = 0; i < n; ++i) {
+            f32 l = samples[(off + i) * channels + 0];
+            f32 r = channels >= 2 ? samples[(off + i) * channels + 1] : l;
+            clean[i * HOST_AUDIO_CHANNELS + 0] = audio_sanitize_sample(l, NULL);
+            clean[i * HOST_AUDIO_CHANNELS + 1] = audio_sanitize_sample(r, NULL);
+        }
+        audio_backend_write(clean, n);
+        off += n;
+    }
     return frames;
 }
 
@@ -1252,35 +1278,68 @@ i32 audio_stream_write(AudioStream *s, const f32 *samples, i32 frames) {
         return frames;
     }
 #if defined(AUDIO_BACKEND_LINUX)
-    if (s->pcm) {
-        i32 written = 0;
-        int guard = 0;
-        while (written < frames && guard++ < 8) {
-            snd_pcm_sframes_t w = alsa_write_frames(s->pcm, s->is_s16,
-                                                    samples + (usize)written * HOST_AUDIO_CHANNELS,
-                                                    frames - written);
-            if (w < 0) {
-                if ((int)w == -ENODEV || g_alsa_api.recover(s->pcm, (int)w, 1) < 0) {
-                    g_alsa_api.drop(s->pcm);
-                    g_alsa_api.close(s->pcm);
-                    s->pcm = NULL;
-                    s->last_reopen_ns = os_now_ns();
-                    break;
-                }
-                continue;
-            }
-            written += (i32)w;
+    if (!s->pcm) {
+        u64 now = os_now_ns();
+        if (now - s->last_reopen_ns >= 500000000ULL) {
+            s->pcm = alsa_open_pcm(60000u, &s->is_s16);
+            s->last_reopen_ns = now;
         }
-        return s->pcm ? written : 0;
+        if (!s->pcm) {
+            audio_pace_realtime(&s->pace_next_ns, frames);
+            return -1;
+        }
     }
+    i32 written = 0;
+    int guard = 0;
+    while (written < frames && guard++ < 64) {
+        snd_pcm_sframes_t w = alsa_write_frames(s->pcm, s->is_s16,
+                                                samples + (usize)written * HOST_AUDIO_CHANNELS,
+                                                frames - written);
+        if (w < 0) {
+            if ((int)w == -ENODEV || g_alsa_api.recover(s->pcm, (int)w, 1) < 0) {
+                g_alsa_api.drop(s->pcm);
+                g_alsa_api.close(s->pcm);
+                s->pcm = NULL;
+                s->last_reopen_ns = os_now_ns();
+                break;
+            }
+            continue;
+        }
+        if (w == 0) break;
+        written += (i32)w;
+    }
+    if (!s->pcm) {
+        audio_pace_realtime(&s->pace_next_ns, frames - written);
+        return -1;
+    }
+    return written;
 #elif defined(AUDIO_BACKEND_OSS)
-    if (s->fd >= 0) return oss_write_f32(s->fd, samples, frames);
+    if (s->fd < 0) {
+        u64 now = os_now_ns();
+        if (now - s->last_reopen_ns >= 500000000ULL) {
+            s->fd = oss_open_fd();
+            s->last_reopen_ns = now;
+        }
+        if (s->fd < 0) {
+            audio_pace_realtime(&s->pace_next_ns, frames);
+            return -1;
+        }
+    }
+    i32 w = oss_write_f32(s->fd, samples, frames);
+    if (w < 0) {
+        close(s->fd);
+        s->fd = -1;
+        s->last_reopen_ns = os_now_ns();
+        audio_pace_realtime(&s->pace_next_ns, frames);
+        return -1;
+    }
+    return w;
 #elif defined(AUDIO_BACKEND_WASAPI)
-    i32 written = wasapi_dev_write(&s->wasapi, samples, frames, 1,
-                                   &s->last_reopen_ns, 0, &s->pace_next_ns, 1600000);
-    return s->wasapi.client ? written : 0;
+    return wasapi_dev_write(&s->wasapi, samples, frames, 1,
+                            &s->last_reopen_ns, 0, &s->pace_next_ns, 1600000);
 #endif
-    return 0;
+    audio_pace_realtime(&s->pace_next_ns, frames);
+    return -1;
 }
 
 void audio_stream_close(AudioStream *s) {

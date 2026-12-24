@@ -454,17 +454,61 @@ b32 midi_soundfont_probe_valid(const char *path) {
     if (!path || !path[0]) {
         return 0;
     }
+    u64 file_size = 0u;
+    if (!midi_stat_basic(path, &file_size, NULL) || file_size < 24u) {
+        return 0;
+    }
     FILE *fp = midi_fopen_rb(path);
     if (!fp) {
         return 0;
     }
     u8 hdr[12];
-    usize n = fread(hdr, 1, sizeof(hdr), fp);
-    fclose(fp);
-    if (n < 12u) {
+    if (fread(hdr, 1, sizeof(hdr), fp) < 12u ||
+        memcmp(hdr, "RIFF", 4) != 0 ||
+        memcmp(hdr + 8, "sfbk", 4) != 0) {
+        fclose(fp);
         return 0;
     }
-    return (memcmp(hdr, "RIFF", 4) == 0 && memcmp(hdr + 8, "sfbk", 4) == 0) ? 1 : 0;
+    u32 riff_payload = midi_read_le32(hdr + 4);
+    if (riff_payload < 12u) {
+        fclose(fp);
+        return 0;
+    }
+    u64 declared_end = 8u + (u64)riff_payload;
+    u64 riff_end = (declared_end <= file_size) ? declared_end : file_size;
+    u64 pos = 12u;
+    b32 found_list = 0;
+    for (u32 i = 0u; i < 64u && pos + 8u <= riff_end; ++i) {
+        if (!midi_fp_seek(fp, (i64)pos, SEEK_SET)) {
+            break;
+        }
+        u8 ck[8];
+        if (fread(ck, 1, sizeof(ck), fp) < 8u) {
+            break;
+        }
+        u64 ck_size = (u64)midi_read_le32(ck + 4);
+        u64 data_pos = pos + 8u;
+        if (ck_size > riff_end - data_pos) {
+            break;
+        }
+        if (memcmp(ck, "LIST", 4) == 0 && ck_size >= 4u) {
+            u8 ltype[4];
+            if (fread(ltype, 1, sizeof(ltype), fp) == 4u &&
+                (memcmp(ltype, "INFO", 4) == 0 ||
+                 memcmp(ltype, "sdta", 4) == 0 ||
+                 memcmp(ltype, "pdta", 4) == 0)) {
+                found_list = 1;
+                break;
+            }
+        }
+        u64 ck_pad = ck_size + (ck_size & 1u);
+        if (ck_pad > riff_end - data_pos) {
+            break;
+        }
+        pos = data_pos + ck_pad;
+    }
+    fclose(fp);
+    return found_list;
 }
 
 b32 midi_soundfont_probe_info(const char *path, MediaSoundFontInfo *out) {
@@ -521,8 +565,12 @@ b32 midi_soundfont_probe_info(const char *path, MediaSoundFontInfo *out) {
         }
         u64 ck_size = (u64)midi_read_le32(ck + 4);
         u64 data_pos = pos + 8u;
-        if (ck_size == 0u || ck_size > riff_end - data_pos) {
+        if (ck_size > riff_end - data_pos) {
             break;
+        }
+        if (ck_size == 0u) {
+            pos = data_pos;
+            continue;
         }
         u64 ck_pad = ck_size + (ck_size & 1u);
 
@@ -546,8 +594,12 @@ b32 midi_soundfont_probe_info(const char *path, MediaSoundFontInfo *out) {
                     }
                     u64 s_sz = (u64)midi_read_le32(sub + 4);
                     u64 s_data = sub_pos + 8u;
-                    if (s_sz == 0u || s_sz > list_end - s_data) {
+                    if (s_sz > list_end - s_data) {
                         break;
+                    }
+                    if (s_sz == 0u) {
+                        sub_pos = s_data;
+                        continue;
                     }
 
                     if (memcmp(sub, "ifil", 4) == 0 && s_sz >= 4u) {
@@ -601,8 +653,12 @@ b32 midi_soundfont_probe_info(const char *path, MediaSoundFontInfo *out) {
                     }
                     u64 s_sz = (u64)midi_read_le32(sub + 4);
                     u64 s_data = sub_pos + 8u;
-                    if (s_sz == 0u || s_sz > list_end - s_data) {
+                    if (s_sz > list_end - s_data) {
                         break;
+                    }
+                    if (s_sz == 0u) {
+                        sub_pos = s_data;
+                        continue;
                     }
                     if (memcmp(sub, "phdr", 4) == 0) {
                         u64 recs = s_sz / 38u;
@@ -1732,7 +1788,7 @@ b32 midi_decoder_seek_sec(MidiDecoder *dec, f32 pos_sec) {
     if (!dec || (!dec->opl && !dec->sf)) {
         return 0;
     }
-    if (pos_sec < 0.0f) {
+    if (!(pos_sec == pos_sec) || pos_sec < 0.0f) {
         pos_sec = 0.0f;
     } else if (pos_sec > dec->duration_sec) {
         pos_sec = dec->duration_sec;

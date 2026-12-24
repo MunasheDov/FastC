@@ -522,6 +522,8 @@ const char *os_crash_si_code_desc(i32 sig, i32 code);
 /* --- System UI Preferences --- */
 /* Returns OS-configured vertical scroll lines per wheel notch (>0), or -1.0f for page-scroll mode. */
 f32         os_system_scroll_lines(void);
+/* Returns 1 if the OS prefers a light app theme (Windows AppsUseLightTheme / FASTC_OS_THEME). */
+b32         os_prefers_light_theme(void);
 
 /* --- HTTP/HTTPS Client (Win32: dynamic WinHTTP | Linux: dlopen libcurl w/ /usr/bin/curl fallback) --- */
 typedef struct {
@@ -580,5 +582,7 @@ OsPickResult os_pick_file_dialog(const char *title, const char *start_dir,
  * (Windows: explorer /select; Linux: freedesktop FileManager1 ShowItems, falling back
  * to xdg-open on the parent folder). Returns nonzero when a launch was started. */
 b32 os_reveal_file(const char *path);
+/* Notify the OS shell that a file (such as an in-place updated executable/icon) changed on disk. */
+void os_notify_file_changed(const char *path);
 
 #endif /* FASTC_OS_H */

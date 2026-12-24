@@ -789,10 +789,12 @@ static b32 tags_formats_scene(const char *root) {
     MP_CHECK(mp_step(&sfmt, 2));
     MP_CHECK(mp_widget_exists(&sfmt, "mp_ver_btn"));
     MP_CHECK(mp_audit_ok(&sfmt));
-    MP_CHECK(mp_click_widget(&sfmt, "ln_0"));
+    /* Sorted by Tag Name ascending: 02_track.opus (0), 03_stream.oga (1), M4A Song (2),
+     * OPL Theme / 01_opl_song.mid (3), Streamed WebM (4), Video Song (5), WebM Audio / 06_clip.webm (6). */
+    MP_CHECK(mp_click_widget(&sfmt, "ln_3"));
     MP_CHECK(mp_step(&sfmt, 4));
     MP_CHECK(mp_state_contains(&sfmt, "title_buf", "01_opl_song.mid"));
-    MP_CHECK(mp_click_widget(&sfmt, "ln_1"));
+    MP_CHECK(mp_click_widget(&sfmt, "ln_0"));
     for (i32 i = 0; i < 15; i++) {
         MP_CHECK(mp_step(&sfmt, 2));
         if (mp_state_contains(&sfmt, "title_buf", "02_track.opus")) break;
@@ -800,7 +802,7 @@ static b32 tags_formats_scene(const char *root) {
     }
     MP_CHECK(mp_state_contains(&sfmt, "title_buf", "02_track.opus"));
     MP_CHECK(!mp_widget_exists(&sfmt, "mp_notice_bar"));
-    MP_CHECK(mp_click_widget(&sfmt, "ln_5"));
+    MP_CHECK(mp_click_widget(&sfmt, "ln_6"));
     MP_CHECK(mp_step(&sfmt, 4));
     MP_CHECK(mp_state_contains(&sfmt, "title_buf", "06_clip.webm"));
     mp_ctrl_key(&sfmt, "z");
@@ -853,11 +855,12 @@ static b32 tags_soundfonts_scene(const char *root) {
     MP_CHECK(mp_wait_scan(&ssf0, 3));
     MP_CHECK(mp_click_widget(&ssf0, "mp_sort_tag_name"));
     MP_CHECK(mp_step(&ssf0, 2));
-    MP_CHECK(mp_click_widget(&ssf0, "ln_2"));
+    /* Sorted by Tag Name ascending: 03_plain.wav (0), OPL Theme / 01_midi_alpha.mid (1), SF2 Theme / 02_midi_beta.mid (2). */
+    MP_CHECK(mp_click_widget(&ssf0, "ln_0"));
     MP_CHECK(mp_step(&ssf0, 4));
     MP_CHECK(mp_state_contains(&ssf0, "title_buf", "03_plain.wav"));
     MP_CHECK(!mp_widget_exists(&ssf0, "mp_sf_dd"));
-    MP_CHECK(mp_click_widget(&ssf0, "ln_0"));
+    MP_CHECK(mp_click_widget(&ssf0, "ln_1"));
     MP_CHECK(mp_step(&ssf0, 4));
     MP_CHECK(mp_key(&ssf0, "space"));
     MP_CHECK(mp_step(&ssf0, 2));
@@ -895,7 +898,7 @@ static b32 tags_soundfonts_scene(const char *root) {
     MP_CHECK(mp_widget_label_has(&ssf1, "mp_sf_dd", "OPL3 FM (Built-in)"));
     MP_CHECK(mp_widget_exists(&ssf1, "mp_sf_set_def"));
     MP_CHECK(mp_audit_ok(&ssf1));
-    MP_CHECK(mp_click_widget(&ssf1, "ln_1"));
+    MP_CHECK(mp_click_widget(&ssf1, "ln_2"));
     MP_CHECK(mp_step(&ssf1, 4));
     MP_CHECK(mp_key(&ssf1, "space"));
     MP_CHECK(mp_step(&ssf1, 2));
@@ -988,7 +991,7 @@ static b32 tags_soundfonts_scene(const char *root) {
         os_sleep_ms(20);
     }
     MP_CHECK(healed_ready);
-    MP_CHECK(mp_click_widget(&ssf2, "ln_0"));
+    MP_CHECK(mp_click_widget(&ssf2, "ln_1"));
     MP_CHECK(mp_step(&ssf2, 4));
     MP_CHECK(mp_state_contains(&ssf2, "title_buf", "01_midi_alpha.mid"));
     MP_CHECK(mp_widget_label_has(&ssf2, "mp_sf_dd", "OPL3 FM (Built-in)"));
@@ -1036,7 +1039,7 @@ static b32 tags_soundfonts_scene(const char *root) {
     MP_CHECK(mp_key(&ssf2, "esc"));
     MP_CHECK(mp_step(&ssf2, 2));
 
-    MP_CHECK(mp_click_widget(&ssf2, "ln_2"));
+    MP_CHECK(mp_click_widget(&ssf2, "ln_0"));
     MP_CHECK(mp_step(&ssf2, 4));
     char nonmidi_file[1024];
     MP_CHECK(mp_pathf(nonmidi_file, sizeof(nonmidi_file), "%s/NonMidiPiano.sf2", sf_ext_dir));
@@ -1118,7 +1121,7 @@ static b32 tags_soundfonts_scene(const char *root) {
     MP_CHECK(!cstr_find(join, "readme.txt") && !cstr_find(join, "cover.jpg") &&
              !cstr_find(join, "notes.pdf"));
     MP_CHECK(mp_audit_ok(&ssf2));
-    MP_CHECK(mp_click_widget(&ssf2, "ln_0"));
+    MP_CHECK(mp_click_widget(&ssf2, "ln_1"));
     MP_CHECK(mp_step(&ssf2, 3));
     char bad_sf[1024];
     MP_CHECK(mp_pathf(bad_sf, sizeof(bad_sf), "%s/CorruptTrunc.sf2", sf_ext_dir));

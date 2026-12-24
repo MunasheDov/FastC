@@ -60,6 +60,7 @@ internal void mp_draw_help_modal(App *app, AppState *st) {
 
     b32 help_open = 1;
     if (!ui_modal_begin(app, "mp_m_help", (f32)mw, (f32)mh, mp_t(st, MP_STR_HELP_TITLE), &help_open)) {
+        mp_dismiss_menus_and_previews(st);
         st->modal = MODAL_NONE;
         ui_focus(app, NULL);
         ui_pop_font_px(app);
@@ -164,6 +165,7 @@ internal void mp_draw_help_modal(App *app, AppState *st) {
     ui_modal_end(app);
     ui_pop_font_px(app);
     if (!help_open && st->modal == MODAL_HELP) {
+        mp_dismiss_menus_and_previews(st);
         st->modal = MODAL_NONE;
         ui_focus(app, NULL);
     }

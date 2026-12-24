@@ -694,6 +694,8 @@ static void host_run_event_loop(int launch, int mcp_stdio_on) {
             i32 nfds = 0;
             i32 bfd = backend_event_fd();
             if (bfd >= 0) wait_fds[nfds++] = bfd;
+            i32 wfd = backend_wake_fd();
+            if (wfd >= 0) wait_fds[nfds++] = wfd;
             if (mcp_stdio_on) wait_fds[nfds++] = mcp_stdio_fd();
             if (nfds > 0) os_poll_fds(wait_fds, nfds, wait_ms);
             else os_sleep_ms((u32)wait_ms);
@@ -726,11 +728,13 @@ static int host_shutdown_and_restart(int launch, int mcp_stdio_on,
     if (mcp_stdio_on) mcp_stdio_shutdown();
     host_clear_dropped_paths();
     update_server_shutdown();
+    updater_set_wake_fn(NULL);
     updater_shutdown();
     if (g_host_mpris_ready) {
         mpris_shutdown();
         g_host_mpris_ready = 0;
     }
+    media_set_wake_fn(NULL);
     media_shutdown();
     recorder_shutdown();
     audio_shutdown();
@@ -845,6 +849,7 @@ int main(int argc, char **argv) {
     jit_host_init_arenas();
     jit_host_init_host_api();
     media_init(g_rt.headless);
+    if (!g_rt.headless) media_set_wake_fn(backend_wake);
     {
         UpdaterConfig ucfg;
         MemoryZero(&ucfg, sizeof(ucfg));
@@ -857,6 +862,7 @@ int main(int argc, char **argv) {
         ucfg.argc = argc;
         ucfg.argv = argv;
         updater_init(&ucfg);
+        if (!g_rt.headless) updater_set_wake_fn(backend_wake);
         update_server_init(NULL, NULL);
     }
     g_rt.start_time_ns = platform_now_ns();

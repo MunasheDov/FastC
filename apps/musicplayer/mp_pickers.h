@@ -58,11 +58,13 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
     i32 fw = Clamp(360, sw - 40, 560);
     i32 chrome_h = 37 + 24 + m_ctrl_h + m_ctrl_h + m_meta_h + 24;
     i32 max_rows = Clamp(3, (sh - chrome_h - 60) / m_row_h, 12);
-    i32 vis_rows = Min(max_rows, Max(1, (i32)v->browse_count));
+    i32 count = (i32)Min(v->browse_count, (u32)MEDIA_BROWSE_MAX);
+    i32 vis_rows = Min(max_rows, Max(1, count));
     i32 fh = Clamp(240, chrome_h + vis_rows * m_row_h, sh - 32);
 
     b32 modal_alive = 1;
     if (!ui_modal_begin(app, "mp_m_folder", (f32)fw, (f32)fh, mp_t(st, MP_STR_MODAL_FOLDER_TITLE), &modal_alive)) {
+        mp_dismiss_menus_and_previews(st);
         st->modal = MODAL_NONE;
         ui_focus(app, NULL);
         ui_pop_font_px(app);
@@ -126,7 +128,6 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
     meta->color = th->text_muted;
 
     /* Keyboard navigation inside folder list (Home/End stay with filepath when focused) */
-    i32 count = (i32)v->browse_count;
     mp_picker_list_scroll(app, st, pbox, count, max_rows);
 
     b32 descend_selected = key_went_down(&app->input, KEY_TAB) && count > 0;
@@ -192,6 +193,7 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
     ui_pop_font_px(app);
 
     if (!modal_alive || ui_clicked(app, cancel_btn)) {
+        mp_dismiss_menus_and_previews(st);
         st->modal = MODAL_NONE;
         ui_focus(app, NULL);
         return;
@@ -204,8 +206,8 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
         } else {
             cstr_fmt(next_path, sizeof(next_path), "%s/%s", v->browse_dir, v->browse_entries[descend_idx]);
         }
-        s8_copy_z(s8_from_cstr(next_path), st->picker_path, sizeof(st->picker_path));
-        s8_copy_z(s8_from_cstr(next_path), st->last_browse_sent, sizeof(st->last_browse_sent));
+        mp_copy_utf8_trunc(next_path, st->picker_path, sizeof(st->picker_path));
+        mp_copy_utf8_trunc(next_path, st->last_browse_sent, sizeof(st->last_browse_sent));
         st->modal_choice = 0;
         st->modal_scroll = 0;
         if (m->browse_dir) m->browse_dir(st->picker_path);
@@ -217,6 +219,7 @@ internal void mp_draw_folder_modal(App *app, AppState *st, const MediaAPI *m, co
             undo_commit(app);
         }
         if (m->set_dir) m->set_dir(v->browse_dir);
+        mp_dismiss_menus_and_previews(st);
         st->modal = MODAL_NONE;
         ui_focus(app, NULL);
     }

@@ -1,5 +1,35 @@
 #pragma once
 
+static void mp_paint_pl_to_row(App *app, AppState *st, MpFrame *f, u32 abs_idx) {
+    if (st->paint_last_row < 0) {
+        st->paint_last_row = (i32)abs_idx;
+        return;
+    }
+    if (st->paint_last_row == (i32)abs_idx) return;
+    i32 step = (abs_idx > (u32)st->paint_last_row) ? 1 : -1;
+    i32 cur = st->paint_last_row;
+    u32 lib_cnt = Min(f->v->lib_count, (u32)MEDIA_WINDOW_ROWS);
+    i32 guard = 0;
+    while (cur != (i32)abs_idx && guard++ < 64) {
+        cur += step;
+        if (cur >= 0 && (u32)cur < f->v->filtered_tracks && f->m->playlist_add_lib_row) {
+            b32 skip = 0;
+            if ((u32)cur >= f->v->lib_offset && (u32)cur < f->v->lib_offset + lib_cnt) {
+                const MediaRow *mr = &f->v->lib_rows[(u32)cur - f->v->lib_offset];
+                skip = (mr->in_playlist || mr->missing) ? 1 : 0;
+            }
+            if (!skip) {
+                if (!st->paint_dirty) {
+                    mp_record_media_undo(app, st);
+                    st->paint_dirty = 1;
+                }
+                f->m->playlist_add_lib_row((u32)cur);
+            }
+        }
+    }
+    st->paint_last_row = (i32)abs_idx;
+}
+
 static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
     /* === Left Pane: Music Directory === */
     b32 src_is_lib = (f->v->play_source == MEDIA_SOURCE_LIBRARY && f->v->has_track);
@@ -48,9 +78,9 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
         badge->color = f->th->ok;
     }
 
-    /* Live-preview column mask (driven by mp_col_profile_dd inside right-click column menu). */
+    /* Live-preview column mask (driven by mp_col_profile_dd inside right-click column menu or palette). */
     f->prof_preview_changed = (st->col_profile_preview != st->col_profile_idx);
-    u32 live_col_mask = (st->col_menu_open &&
+    u32 live_col_mask = ((st->col_menu_open || st->modal == MODAL_PALETTE) &&
                          st->col_profile_preview >= 0 && st->col_profile_preview < MP_PROFILE_COUNT &&
                          st->col_profile_preview != st->col_profile_idx)
                         ? MP_COL_PROFILES[st->col_profile_preview].mask
@@ -132,35 +162,46 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
     i32 lib_sb_gap = lib_has_sb ? SCROLLBAR_GUTTER_GAP : 0;
 
     i32 ext_rm_w = f->v->has_external_tracks ? 22 : 0;
+    i32 fixed_chrome = GUTTER_W + ext_rm_w + GUTTER_SPLIT_GAP + lib_sb_w + lib_sb_gap;
+    i32 min_primary_w = 56;
+    while (vis_count > 1) {
+        i32 dc = vis_count - 1;
+        i32 avail = f->lib_w - fixed_chrome - COL_DIV_W * dc;
+        if (avail >= min_primary_w + dc * 16) break;
+        vis_count--;
+    }
     i32 div_count = (vis_count > 1) ? (vis_count - 1) : 0;
-    i32 cols_avail = Max(120, f->lib_w - GUTTER_W - ext_rm_w - GUTTER_SPLIT_GAP - lib_sb_w - lib_sb_gap - COL_DIV_W * div_count);
+    i32 cols_avail = Max(0, f->lib_w - fixed_chrome - COL_DIV_W * div_count);
+    min_primary_w = Min(64, cols_avail);
     i32 song_area_w = cols_avail;
-    i32 min_primary_w = 64;
     i32 sum_right_w = 0;
     if (vis_count >= 1) {
         for (i32 k = 1; k < vis_count; ++k) sum_right_w += vis_w[k];
         i32 opt_budget = Max(0, cols_avail - min_primary_w);
         if (div_count > 0 && sum_right_w > opt_budget) {
             f32 scale = (sum_right_w > 0) ? ((f32)opt_budget / (f32)sum_right_w) : 1.0f;
-            i32 floor_w = Max(28, opt_budget / div_count);
+            i32 floor_w = Max(0, opt_budget / div_count);
             sum_right_w = 0;
             for (i32 k = 1; k < vis_count; ++k) {
                 i32 scaled = (i32)((f32)vis_w[k] * scale);
                 vis_w[k] = Max(Min(vis_min[k], floor_w), scaled);
                 sum_right_w += vis_w[k];
             }
-            while (sum_right_w > opt_budget) {
+            i32 shrink_guard = 0;
+            while (sum_right_w > opt_budget && shrink_guard++ < 4096) {
                 i32 widest = -1;
                 for (i32 k = 1; k < vis_count; ++k) {
-                    if (vis_w[k] > 28 && (widest < 0 || vis_w[k] > vis_w[widest])) widest = k;
+                    if (vis_w[k] > 0 && (widest < 0 || vis_w[k] > vis_w[widest])) widest = k;
                 }
                 if (widest < 0) break;
                 vis_w[widest]--;
                 sum_right_w--;
             }
         }
-        vis_w[0] = Max(56, cols_avail - sum_right_w);
+        vis_w[0] = Max(0, cols_avail - sum_right_w);
         song_area_w = vis_w[0] + sum_right_w + COL_DIV_W * div_count;
+        i32 max_song_w = Max(0, f->lib_w - fixed_chrome);
+        if (song_area_w > max_song_w) song_area_w = max_song_w;
     }
 
     /* Dedicated 6px interactive column-split dividers (exact 1:1 mouse tracking, zero sort collision). */
@@ -179,14 +220,14 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
                 if (k > 1) {
                     u32 prev_wi = MP_LIB_COLS[vis_def[k - 1]].width_idx;
                     undo_push(app, &st->col_widths[prev_wi], sizeof(st->col_widths[prev_wi]));
-                    st->drag_start_val2 = (f32)vis_w[k - 1];
+                    st->drag_start_val2 = Clamp(40.0f, (f32)vis_w[k - 1], 420.0f);
                 } else {
                     st->drag_start_val2 = 0.0f;
                 }
                 st->drag_mode = DRAG_COL_DIV;
                 st->col_drag_slot = k;
                 st->drag_anchor_x = f->mx;
-                st->drag_start_val = (f32)vis_w[k];
+                st->drag_start_val = Clamp(40.0f, (f32)vis_w[k], 420.0f);
             }
             cur_div_x += (f32)(COL_DIV_W + vis_w[k]);
         }
@@ -196,17 +237,20 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
         u32 wi = MP_LIB_COLS[vis_def[k]].width_idx;
         f32 dx = f->mx - st->drag_anchor_x;
         if (k == 1) {
+            f32 min_w1 = Max(40.0f, (f32)vis_min[1]);
             f32 max_fit = Min((f32)vis_max[1], (f32)(cols_avail - min_primary_w - (sum_right_w - vis_w[1])));
-            if (max_fit < (f32)vis_min[1]) max_fit = (f32)vis_min[1];
-            st->col_widths[wi] = Clamp((f32)vis_min[1], st->drag_start_val - dx, max_fit);
+            if (max_fit < min_w1) max_fit = min_w1;
+            st->col_widths[wi] = Clamp(40.0f, Clamp(min_w1, st->drag_start_val - dx, max_fit), 420.0f);
         } else {
             u32 prev_wi = MP_LIB_COLS[vis_def[k - 1]].width_idx;
-            f32 min_dx = Max((f32)vis_min[k - 1] - st->drag_start_val2, st->drag_start_val - (f32)vis_max[k]);
-            f32 max_dx = Min((f32)vis_max[k - 1] - st->drag_start_val2, st->drag_start_val - (f32)vis_min[k]);
+            f32 min_prev = Max(40.0f, (f32)vis_min[k - 1]);
+            f32 min_cur = Max(40.0f, (f32)vis_min[k]);
+            f32 min_dx = Max(min_prev - st->drag_start_val2, st->drag_start_val - (f32)vis_max[k]);
+            f32 max_dx = Min((f32)vis_max[k - 1] - st->drag_start_val2, st->drag_start_val - min_cur);
             if (min_dx > max_dx) min_dx = max_dx = 0.0f;
             f32 eff_dx = Clamp(min_dx, dx, max_dx);
-            st->col_widths[wi] = st->drag_start_val - eff_dx;
-            st->col_widths[prev_wi] = st->drag_start_val2 + eff_dx;
+            st->col_widths[wi] = Clamp(40.0f, st->drag_start_val - eff_dx, 420.0f);
+            st->col_widths[prev_wi] = Clamp(40.0f, st->drag_start_val2 + eff_dx, 420.0f);
         }
     }
 
@@ -332,16 +376,19 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
     if (vis_count > 0) {
         st->lib_scroll = (i32)(st->lib_scroll_target / (f32)f->list_row_h + 0.5f);
     }
+    u32 lib_cnt = Min(f->v->lib_count, (u32)MEDIA_WINDOW_ROWS);
+    i32 lib_want = Min(f->lib_vis + 2, (i32)MEDIA_WINDOW_ROWS);
     b32 lib_win_miss = (vis_count > 0) &&
                        ((lib_first_row < (i32)f->v->lib_offset) ||
-                        ((u32)(lib_first_row + f->lib_vis + 2) > f->v->lib_offset + f->v->lib_count &&
-                         f->v->lib_offset + f->v->lib_count < f->v->filtered_tracks));
+                        ((u32)(lib_first_row + lib_want) > f->v->lib_offset + lib_cnt &&
+                         f->v->lib_offset + lib_cnt < f->v->filtered_tracks));
     if (lib_win_miss && f->m->set_lib_window) {
-        u32 next_off = (u32)Max(0, lib_first_row - 32);
+        i32 lead = Min(32, Max(0, (i32)MEDIA_WINDOW_ROWS - f->lib_vis) / 2);
+        u32 next_off = (u32)Max(0, lib_first_row - lead);
         f->m->set_lib_window(next_off);
     }
     i32 lib_win_base = (vis_count > 0 && lib_first_row >= (i32)f->v->lib_offset)
-                     ? Clamp(0, lib_first_row - (i32)f->v->lib_offset, (i32)f->v->lib_count)
+                     ? Clamp(0, lib_first_row - (i32)f->v->lib_offset, (i32)lib_cnt)
                      : 0;
     i32 lib_sub_px = (vis_count > 0)
                    ? (i32)(st->lib_scroll_px - (f32)(lib_first_row * f->list_row_h) + 0.5f)
@@ -380,8 +427,10 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
         emp->flags |= UI_ELLIPSIS;
         emp->color = f->th->text_muted;
     } else {
-        i32 lib_avail = Max(0, (i32)f->v->lib_count - lib_win_base);
-        lib_rows_to_draw = Min(Min(f->lib_vis + 2, MEDIA_WINDOW_ROWS), lib_avail);
+        i32 lib_avail = Max(0, (i32)lib_cnt - lib_win_base);
+        i32 w_lib_safe = (ext_rm_w > 0 ? 5 : 4) + 2 * vis_count;
+        i32 safe_lib_rows = Max(1, 1500 / Max(1, w_lib_safe + 6));
+        lib_rows_to_draw = Min(Min(f->lib_vis + 2, Min(MEDIA_WINDOW_ROWS, safe_lib_rows)), lib_avail);
         for (i32 r = 0; r < lib_rows_to_draw; ++r) {
             const MediaRow *row = &f->v->lib_rows[lib_win_base + r];
             u32 abs_idx = f->v->lib_offset + (u32)(lib_win_base + r);
@@ -414,12 +463,16 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
             DrawColor miss_tag_fg = f->th->err;
 
             char tip_buf[512];
-            b32 always_tip = ((live_col_mask & MEDIA_COL_FILENAME) == 0u);
-            b32 has_tip = mp_format_track_tooltip(st, f->m, f->v, row, always_tip, tip_buf, sizeof(tip_buf));
+            b32 has_tip = 0;
+            if (row_hov && st->drag_mode == DRAG_NONE) {
+                b32 always_tip = ((live_col_mask & MEDIA_COL_FILENAME) == 0u);
+                has_tip = mp_format_track_tooltip(st, f->m, f->v, row, always_tip, tip_buf, sizeof(tip_buf));
+            }
 
             b32 any_cell_pressed = 0;
             b32 any_cell_hovered = 0;
             b32 any_cell_right_clicked = 0;
+            f32 cell_x = (f32)f->view_x;
             for (i32 k = 0; k < vis_count; ++k) {
                     const MpLibColDef *cd = &MP_LIB_COLS[vis_def[k]];
                     if (k > 0) {
@@ -429,6 +482,7 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
                         dg->width = ui_px((f32)COL_DIV_W);
                         dg->height = ui_px((f32)f->list_row_h);
                         ui_custom_draw(app, dg, mp_draw_col_guide, &vis_div_hot[k], sizeof(vis_div_hot[k]));
+                        cell_x += (f32)COL_DIV_W;
                     }
 
                     char cell_buf[MEDIA_NAME_MAX];
@@ -494,7 +548,10 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
                     if (k == 0 && row->is_playing) cb->flags |= UI_BOLD;
                     cb->color = cell_col;
                     cb->color_hot = cell_col;
-                    if (has_tip) ui_tooltip(app, cb, "%s", tip_buf);
+                    if (has_tip && f->mx >= cell_x - 1.0f && f->mx < cell_x + (f32)vis_w[k] + 1.0f) {
+                        ui_tooltip(app, cb, "%s", tip_buf);
+                    }
+                    cell_x += (f32)vis_w[k];
                     if (f->modal_open) cb->flags |= UI_DISABLED;
                     UISignal csig = ui_signal(app, cb);
                     if (csig.pressed) any_cell_pressed = 1;
@@ -545,28 +602,7 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
             /* Continuous paint-drag over library rows */
             if (st->drag_mode == DRAG_PAINT_PL && f->lheld &&
                 (row_hov || any_cell_hovered)) {
-                if (st->paint_last_row != (i32)abs_idx) {
-                    i32 step = (abs_idx > (u32)st->paint_last_row) ? 1 : -1;
-                    i32 cur = st->paint_last_row;
-                    i32 guard = 0;
-                    while (cur != (i32)abs_idx && guard++ < 64) {
-                        cur += step;
-                        if (cur >= 0 && (u32)cur < f->v->filtered_tracks && f->m->playlist_add_lib_row) {
-                            b32 already_in = 0;
-                            if ((u32)cur >= f->v->lib_offset && (u32)cur < f->v->lib_offset + f->v->lib_count) {
-                                already_in = f->v->lib_rows[(u32)cur - f->v->lib_offset].in_playlist ? 1 : 0;
-                            }
-                            if (!already_in) {
-                                if (!st->paint_dirty) {
-                                    mp_record_media_undo(app, st);
-                                    st->paint_dirty = 1;
-                                }
-                                f->m->playlist_add_lib_row((u32)cur);
-                            }
-                        }
-                    }
-                    st->paint_last_row = (i32)abs_idx;
-                }
+                mp_paint_pl_to_row(app, st, f, abs_idx);
             }
 
             ui_end(app); /* lr_%d */
@@ -672,28 +708,7 @@ static void mp_draw_library(App *app, AppState *st, MpFrame *f) {
             }
         }
         if (st->drag_mode == DRAG_PAINT_PL && f->lheld && gsig.hovered) {
-            if (st->paint_last_row != (i32)abs_idx) {
-                i32 step = (abs_idx > (u32)st->paint_last_row) ? 1 : -1;
-                i32 cur = st->paint_last_row;
-                i32 guard = 0;
-                while (cur != (i32)abs_idx && guard++ < 64) {
-                    cur += step;
-                    if (cur >= 0 && (u32)cur < f->v->filtered_tracks && f->m->playlist_add_lib_row) {
-                        b32 already_in = 0;
-                        if ((u32)cur >= f->v->lib_offset && (u32)cur < f->v->lib_offset + f->v->lib_count) {
-                            already_in = f->v->lib_rows[(u32)cur - f->v->lib_offset].in_playlist ? 1 : 0;
-                        }
-                        if (!already_in) {
-                            if (!st->paint_dirty) {
-                                mp_record_media_undo(app, st);
-                                st->paint_dirty = 1;
-                            }
-                            f->m->playlist_add_lib_row((u32)cur);
-                        }
-                    }
-                }
-                st->paint_last_row = (i32)abs_idx;
-            }
+            mp_paint_pl_to_row(app, st, f, abs_idx);
         }
 
         char sk[32];

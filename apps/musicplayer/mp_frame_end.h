@@ -288,6 +288,7 @@ static void mp_finish_frame(App *app, AppState *st, MpFrame *f) {
         cstr_fmt(st->title_buf, sizeof(st->title_buf), "%s \xe2\x80\x94 %s%s",
                  mp_t(st, MP_STR_APP_TITLE),
                  f->v->paused ? mp_t(st, MP_STR_TITLE_PAUSED_PREFIX) : "", f->v->track_name);
+        mp_utf8_trim_tail(st->title_buf);
     } else {
         s8_copy_z(s8_from_cstr(mp_t(st, MP_STR_APP_TITLE)), st->title_buf, sizeof(st->title_buf));
     }

@@ -230,10 +230,30 @@ static int   g_has_vsync = 0;
 static HWND  g_hwnd = NULL;
 static WindowGeometry g_win_geom;
 static b32   g_win_shown = 0;
+static b32   g_win_pending_show = 0;
 static int   g_cur_cursor = UI_CURSOR_DEFAULT;
 static char  g_last_title[256];
 static wchar_t g_high_surrogate = 0;
 static HCURSOR g_win_cursors[UI_CURSOR_COUNT];
+static HICON g_class_icon = NULL;
+static HICON g_class_icon_sm = NULL;
+static HICON g_custom_icon = NULL;
+static b32   g_has_rc_icon = 0;
+
+typedef HRESULT (WINAPI *PFN_DwmSetWindowAttribute)(HWND, DWORD, LPCVOID, DWORD);
+static HMODULE                   g_dwm_mod = NULL;
+static PFN_DwmSetWindowAttribute g_dwm_set_attr = NULL;
+static i32                       g_dwm_dark_applied = -1;
+
+enum {
+    WM_FASTC_WAKE = WM_APP + 1,
+    WIN_TIMER_LIVE_REPAINT = 1,
+};
+static volatile i32 g_wake_pending = 0;
+static void (*g_live_repaint_fn)(void *ctx) = NULL;
+static void  *g_live_repaint_ctx = NULL;
+static b32    g_in_size_move = 0;
+static b32    g_in_live_repaint = 0;
 
 /* ---- Windows Taskbar Thumbnail Preview Controls (ITaskbarList3) ---- */
 enum {
@@ -1925,7 +1945,9 @@ void backend_set_clipboard(const char *text) {
         if (dst) {
             MultiByteToWideChar(CP_UTF8, 0, text, -1, dst, wlen);
             GlobalUnlock(hmem);
-            SetClipboardData(CF_UNICODETEXT, hmem);
+            if (!SetClipboardData(CF_UNICODETEXT, hmem)) {
+                GlobalFree(hmem);
+            }
         } else {
             GlobalFree(hmem);
         }
@@ -1992,10 +2014,57 @@ static void win_paste_clipboard(void) {
     CloseClipboard();
 }
 
+static void win_sync_titlebar_theme(HWND hwnd, b32 is_dark) {
+    i32 want = is_dark ? 1 : 0;
+    if (!hwnd || g_dwm_dark_applied == want) return;
+    if (!g_dwm_mod) {
+        g_dwm_mod = LoadLibraryW(L"dwmapi.dll");
+        if (g_dwm_mod) {
+            g_dwm_set_attr = (PFN_DwmSetWindowAttribute)(void *)GetProcAddress(g_dwm_mod, "DwmSetWindowAttribute");
+        }
+    }
+    if (g_dwm_set_attr) {
+        BOOL dark = want ? TRUE : FALSE;
+        /* Win10 2004+/Win11 uses attr 20; Win10 1809-1909 uses attr 19. */
+        HRESULT hr = g_dwm_set_attr(hwnd, 20, &dark, (DWORD)sizeof(dark));
+        if (FAILED(hr)) {
+            g_dwm_set_attr(hwnd, 19, &dark, (DWORD)sizeof(dark));
+        }
+    }
+    i32 prev = g_dwm_dark_applied;
+    g_dwm_dark_applied = want;
+    if (prev != -1 && g_win_shown) {
+        SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
+    }
+}
+
+static void win_reveal_if_pending(void) {
+    if (!g_win_pending_show || !g_hwnd) return;
+    g_win_pending_show = 0;
+    ShowWindow(g_hwnd, SW_SHOW);
+    UpdateWindow(g_hwnd);
+    g_win_shown = 1;
+}
+
+static void win_invoke_live_repaint(void) {
+    if (!g_live_repaint_fn || g_in_live_repaint || g_headless || !g_hwnd || IsIconic(g_hwnd)) return;
+    g_in_live_repaint = 1;
+    g_live_repaint_fn(g_live_repaint_ctx);
+    g_in_live_repaint = 0;
+}
+
+void backend_set_live_repaint(void (*fn)(void *ctx), void *ctx) {
+    g_live_repaint_fn = fn;
+    g_live_repaint_ctx = ctx;
+}
+
 void backend_activate_window(void) {
     if (g_headless || !g_hwnd) return;
+    g_win_pending_show = 0;
     if (IsIconic(g_hwnd)) ShowWindow(g_hwnd, SW_RESTORE);
     else ShowWindow(g_hwnd, SW_SHOW);
+    g_win_shown = 1;
     BringWindowToTop(g_hwnd);
     SetForegroundWindow(g_hwnd);
 }
@@ -2019,21 +2088,13 @@ void backend_set_cursor(i32 cursor) {
     }
 }
 
-void backend_set_window_icon(const u32 *argb, i32 w, i32 h) {
-    (void)argb;
-    (void)w;
-    (void)h;
-}
-
-/* ---- Windows Taskbar Thumbnail Preview Controls (Prev / Play-Pause / Next) ---- */
-static HICON win_create_sdf_hicon(i32 icon_id, int sz) {
-    if (sz < 16) sz = 16;
-    if (sz > 64) sz = 64;
+static HICON win_create_hicon_argb(const u32 *argb, i32 w, i32 h) {
+    if (!argb || w <= 0 || h <= 0 || w > 512 || h > 512) return NULL;
     BITMAPV5HEADER bi;
     memset(&bi, 0, sizeof(bi));
     bi.bV5Size        = sizeof(bi);
-    bi.bV5Width       = sz;
-    bi.bV5Height      = -sz; /* top-down */
+    bi.bV5Width       = w;
+    bi.bV5Height      = -h; /* top-down */
     bi.bV5Planes      = 1;
     bi.bV5BitCount    = 32;
     bi.bV5Compression = BI_BITFIELDS;
@@ -2047,7 +2108,46 @@ static HICON win_create_sdf_hicon(i32 icon_id, int sz) {
         if (h_color) DeleteObject(h_color);
         return NULL;
     }
-    u32 *px = (u32 *)bits;
+    memcpy(bits, argb, (usize)w * (usize)h * sizeof(u32));
+    usize mask_row_bytes = (((usize)w + 15u) / 16u) * 2u;
+    usize mask_bytes = mask_row_bytes * (usize)h;
+    u8 mask_stack[512];
+    void *mask_bits = mask_stack;
+    b32 mask_heap = 0;
+    if (mask_bytes <= sizeof(mask_stack)) {
+        memset(mask_stack, 0, mask_bytes);
+    } else {
+        mask_bits = calloc(1, mask_bytes);
+        mask_heap = (mask_bits != NULL);
+    }
+    HBITMAP h_mask = mask_bits ? CreateBitmap(w, h, 1, 1, mask_bits) : NULL;
+    if (mask_heap) free(mask_bits);
+    ICONINFO ii;
+    memset(&ii, 0, sizeof(ii));
+    ii.fIcon = TRUE;
+    ii.hbmColor = h_color;
+    ii.hbmMask = h_mask;
+    HICON hico = CreateIconIndirect(&ii);
+    DeleteObject(h_color);
+    if (h_mask) DeleteObject(h_mask);
+    return hico;
+}
+
+void backend_set_window_icon(const u32 *argb, i32 w, i32 h) {
+    if (g_headless || !g_hwnd || g_has_rc_icon) return;
+    HICON hico = win_create_hicon_argb(argb, w, h);
+    if (!hico) return;
+    SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, (LPARAM)hico);
+    SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hico);
+    if (g_custom_icon) DestroyIcon(g_custom_icon);
+    g_custom_icon = hico;
+}
+
+/* ---- Windows Taskbar Thumbnail Preview Controls (Prev / Play-Pause / Next) ---- */
+static HICON win_create_sdf_hicon(i32 icon_id, int sz) {
+    if (sz < 16) sz = 16;
+    if (sz > 64) sz = 64;
+    u32 px[64 * 64];
     const float design_span = (float)ICON_DESIGN_PX;
     for (int y = 0; y < sz; ++y) {
         for (int x = 0; x < sz; ++x) {
@@ -2068,16 +2168,7 @@ static HICON win_create_sdf_hicon(i32 icon_id, int sz) {
             px[y * sz + x] = (a << 24) | (r << 16) | (g << 8) | b;
         }
     }
-    HBITMAP h_mask = CreateBitmap(sz, sz, 1, 1, NULL);
-    ICONINFO ii;
-    memset(&ii, 0, sizeof(ii));
-    ii.fIcon = TRUE;
-    ii.hbmColor = h_color;
-    ii.hbmMask = h_mask;
-    HICON hico = CreateIconIndirect(&ii);
-    DeleteObject(h_color);
-    if (h_mask) DeleteObject(h_mask);
-    return hico;
+    return win_create_hicon_argb(px, sz, sz);
 }
 
 static void win_taskbar_destroy_icons(void) {
@@ -2519,10 +2610,28 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DESTROY:
             g_rt.running = 0;
             return 0;
+        case WM_FASTC_WAKE:
+            __atomic_store_n(&g_wake_pending, 0, __ATOMIC_RELEASE);
+            return 0;
         case WM_MOVE:
-        case WM_EXITSIZEMOVE:
             win_sync_window_geometry(hwnd);
             return 0;
+        case WM_ENTERSIZEMOVE:
+            g_in_size_move = 1;
+            SetTimer(hwnd, WIN_TIMER_LIVE_REPAINT, 16, NULL);
+            return 0;
+        case WM_EXITSIZEMOVE:
+            g_in_size_move = 0;
+            KillTimer(hwnd, WIN_TIMER_LIVE_REPAINT);
+            win_sync_window_geometry(hwnd);
+            win_invoke_live_repaint();
+            return 0;
+        case WM_TIMER:
+            if (wp == WIN_TIMER_LIVE_REPAINT && g_in_size_move) {
+                win_invoke_live_repaint();
+                return 0;
+            }
+            break;
         case WM_DPICHANGED: {
             UINT new_dpi = HIWORD(wp);
             if (new_dpi >= 72 && new_dpi <= 480) {
@@ -2566,6 +2675,9 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 g_rt.force_redraw = 1;
             }
             win_sync_window_geometry(hwnd);
+            if (g_in_size_move && w > 0 && h > 0) {
+                win_invoke_live_repaint();
+            }
             return 0;
         }
         case WM_ACTIVATE:
@@ -2597,6 +2709,9 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_KILLFOCUS:
             win_reset_input_state();
             return 0;
+        case WM_ENTERMENULOOP:
+            win_reset_input_state();
+            break;
         case WM_IME_STARTCOMPOSITION:
         case WM_IME_COMPOSITION:
             win_position_ime_window(hwnd);
@@ -2677,6 +2792,10 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_SETTINGCHANGE:
             g_rt.in.scroll_lines = os_system_scroll_lines();
+            if (!lp || lstrcmpiW((LPCWSTR)lp, L"ImmersiveColorSet") == 0) {
+                host_note_os_theme_changed();
+                g_rt.force_redraw = 1;
+            }
             return 0;
         case WM_MOUSEWHEEL: {
             f32 d = (f32)GET_WHEEL_DELTA_WPARAM(wp) / (f32)WHEEL_DELTA;
@@ -2709,6 +2828,10 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN: {
+            if (msg == WM_SYSKEYDOWN &&
+                (wp == VK_F4 || wp == VK_SPACE || wp == VK_TAB || wp == VK_ESCAPE)) {
+                break; /* Forward standard Windows system shortcuts (Alt+F4, Alt+Space, etc.) to DefWindowProcW. */
+            }
             int k = vk_to_keycode(wp);
             int ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             int alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
@@ -2727,6 +2850,10 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_KEYUP:
         case WM_SYSKEYUP: {
+            if (msg == WM_SYSKEYUP &&
+                (wp == VK_F4 || wp == VK_SPACE || wp == VK_TAB || wp == VK_ESCAPE)) {
+                break;
+            }
             int k = vk_to_keycode(wp);
             if (k != KEY_NONE) {
                 g_rt.in.held_keys[k >> 5] &= ~(1u << (k & 31));
@@ -2982,6 +3109,11 @@ int backend_init(int headless, int win_w, int win_h) {
     g_phys_w = win_w;
     g_phys_h = win_h;
     g_win_shown = 0;
+    g_win_pending_show = 0;
+    g_dwm_dark_applied = -1;
+    g_in_size_move = 0;
+    g_in_live_repaint = 0;
+    __atomic_store_n(&g_wake_pending, 0, __ATOMIC_RELEASE);
     memset(&g_win_geom, 0, sizeof(g_win_geom));
     g_win_geom = g_rt.sup.win_geom;
     if (g_win_geom.w < HOST_WIN_MIN_W) g_win_geom.w = win_w >= HOST_WIN_MIN_W ? win_w : 1280;
@@ -3026,16 +3158,19 @@ int backend_init(int headless, int win_w, int win_h) {
                                      GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
     HICON h_icon_sm = (HICON)LoadImageW(hinst, MAKEINTRESOURCEW(1), IMAGE_ICON,
                                         GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
-    if (!h_icon) h_icon = LoadIconA(NULL, IDI_APPLICATION);
-    if (!h_icon_sm) h_icon_sm = h_icon;
+    g_class_icon = h_icon;
+    g_class_icon_sm = h_icon_sm;
+    g_has_rc_icon = (h_icon != NULL || h_icon_sm != NULL) ? 1 : 0;
+    HICON wc_icon = h_icon ? h_icon : LoadIconA(NULL, IDI_APPLICATION);
+    HICON wc_icon_sm = h_icon_sm ? h_icon_sm : wc_icon;
     WNDCLASSEXW wc;
     memset(&wc, 0, sizeof(wc));
     wc.cbSize = sizeof(wc);
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = win_proc;
     wc.hInstance = hinst;
-    wc.hIcon = h_icon;
-    wc.hIconSm = h_icon_sm;
+    wc.hIcon = wc_icon;
+    wc.hIconSm = wc_icon_sm;
     wc.hCursor = g_win_cursors[UI_CURSOR_DEFAULT];
     wc.lpszClassName = L"FastCStandaloneWin";
     RegisterClassExW(&wc);
@@ -3100,26 +3235,48 @@ int backend_init(int headless, int win_w, int win_h) {
         wy = mon_h > full_h ? work.top + (mon_h - full_h) / 2 : work.top;
     }
 
-    g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Music Player", style,
-                             wx, wy, full_w, full_h, NULL, NULL, hinst, NULL);
+    wchar_t init_title[256];
+    init_title[0] = L'\0';
+    g_last_title[0] = '\0';
+    if (g_rt.guest.app_title[0]) {
+        usize tlen = win_utf8_prefix((const unsigned char *)g_rt.guest.app_title,
+                                     strlen(g_rt.guest.app_title), sizeof(g_last_title) - 1);
+        memcpy(g_last_title, g_rt.guest.app_title, tlen);
+        g_last_title[tlen] = '\0';
+        if (MultiByteToWideChar(CP_UTF8, 0, g_last_title, -1,
+                                init_title, (int)ArrayCount(init_title)) <= 0) {
+            init_title[0] = L'\0';
+        }
+    }
+    const wchar_t *wtitle = init_title[0] ? init_title : L"FastC";
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, wtitle, style,
+                                wx, wy, full_w, full_h, NULL, NULL, hinst, NULL);
+    __atomic_store_n(&g_hwnd, hwnd, __ATOMIC_RELEASE);
     if (!g_hwnd) {
+        UnregisterClassW(wc.lpszClassName, hinst);
+        if (g_class_icon) {
+            DestroyIcon(g_class_icon);
+            g_class_icon = NULL;
+        }
+        if (g_class_icon_sm) {
+            DestroyIcon(g_class_icon_sm);
+            g_class_icon_sm = NULL;
+        }
+        g_has_rc_icon = 0;
+        if (g_com_init) {
+            CoUninitialize();
+            g_com_init = 0;
+        }
         MessageBoxW(NULL, L"Failed to create application window.", L"FastC Error", MB_OK | MB_ICONERROR);
         return 0;
     }
     win_drop_target_init(g_hwnd);
     g_dpi_scale = win_query_dpi_scale(g_hwnd);
 
-    /* Opt into Windows 10/11 dark title bar without hard-linking dwmapi.dll. */
-    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
-    if (dwm) {
-        typedef HRESULT (WINAPI *PFN_DwmSetWindowAttribute)(HWND, DWORD, LPCVOID, DWORD);
-        PFN_DwmSetWindowAttribute fn = (PFN_DwmSetWindowAttribute)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
-        if (fn) {
-            BOOL dark = TRUE;
-            fn(g_hwnd, 20, &dark, sizeof(dark));
-        }
-        FreeLibrary(dwm);
-    }
+    /* Sync initial theme & Windows 10/11 title bar chrome to OS light/dark preference. */
+    b32 os_light = os_prefers_light_theme();
+    ui_set_theme_preset(os_light ? UI_THEME_PAPER_LIGHT : UI_THEME_SLATE_DARK);
+    win_sync_titlebar_theme(g_hwnd, os_light ? 0 : 1);
 
     RECT crect;
     int cw = req_phys_w, ch = req_phys_h;
@@ -3155,29 +3312,67 @@ int backend_init(int headless, int win_w, int win_h) {
         sw_rebuild_icon_atlas();
     }
 
-    ShowWindow(g_hwnd, g_win_geom.maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
-    UpdateWindow(g_hwnd);
-    if (GetClientRect(g_hwnd, &crect)) {
-        cw = Max(1, (int)(crect.right - crect.left));
-        ch = Max(1, (int)(crect.bottom - crect.top));
+    if (g_win_geom.maximized) {
+        /* Present one themed background clear before maximizing so DWM avoids a white flash
+         * while still letting GetClientRect report the true maximized size for frame 1. */
+        if (g_sw_mode) {
+            if (sw_ensure_dib(cw, ch)) sw_canvas_clear(&g_sw_canvas, ui_theme()->canvas_bg);
+        } else if (g_swap && g_d3d_ready) {
+            begin_frame(cw, ch);
+            IDXGISwapChain_Present(g_swap, 0, 0);
+        }
+        ShowWindow(g_hwnd, SW_SHOWMAXIMIZED);
+        UpdateWindow(g_hwnd);
+        if (GetClientRect(g_hwnd, &crect)) {
+            cw = Max(1, (int)(crect.right - crect.left));
+            ch = Max(1, (int)(crect.bottom - crect.top));
+        }
+        g_win_shown = 1;
+        g_win_pending_show = 0;
+    } else {
+        /* Defer ShowWindow until immediately after frame 1 presents to eliminate startup flash. */
+        g_win_shown = 0;
+        g_win_pending_show = 1;
     }
     g_phys_w = cw;
     g_phys_h = ch;
     g_rt.win_w = Max(1, (int)floorf((float)cw / g_dpi_scale + 0.5f));
     g_rt.win_h = Max(1, (int)floorf((float)ch / g_dpi_scale + 0.5f));
-    g_win_shown = 1;
     return 1;
 }
 
 void backend_shutdown(void) {
+    g_live_repaint_fn = NULL;
+    g_live_repaint_ctx = NULL;
     if (!g_headless) {
         d3d_release_all();
         sw_release_dib();
         win_taskbar_release();
-        if (g_hwnd) {
-            win_drop_target_shutdown(g_hwnd);
-            DestroyWindow(g_hwnd);
-            g_hwnd = NULL;
+        HWND hwnd = __atomic_exchange_n(&g_hwnd, NULL, __ATOMIC_ACQ_REL);
+        if (hwnd) {
+            KillTimer(hwnd, WIN_TIMER_LIVE_REPAINT);
+            win_drop_target_shutdown(hwnd);
+            DestroyWindow(hwnd);
+        }
+        UnregisterClassW(L"FastCStandaloneWin", GetModuleHandleW(NULL));
+        if (g_custom_icon) {
+            DestroyIcon(g_custom_icon);
+            g_custom_icon = NULL;
+        }
+        if (g_class_icon) {
+            DestroyIcon(g_class_icon);
+            g_class_icon = NULL;
+        }
+        if (g_class_icon_sm) {
+            DestroyIcon(g_class_icon_sm);
+            g_class_icon_sm = NULL;
+        }
+        g_has_rc_icon = 0;
+        if (g_dwm_mod) {
+            FreeLibrary(g_dwm_mod);
+            g_dwm_mod = NULL;
+            g_dwm_set_attr = NULL;
+            g_dwm_dark_applied = -1;
         }
         if (g_imm_mod) {
             FreeLibrary(g_imm_mod);
@@ -3205,6 +3400,7 @@ void backend_shutdown(void) {
 }
 
 int backend_is_minimized(void) {
+    if (g_win_pending_show) return 0;
     return (!g_headless && g_hwnd && IsIconic(g_hwnd)) ? 1 : 0;
 }
 
@@ -3219,10 +3415,24 @@ void backend_pump_events(void) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    __atomic_store_n(&g_wake_pending, 0, __ATOMIC_RELEASE);
 }
 
 int backend_event_fd(void) {
     return -1;
+}
+
+i32 backend_wake_fd(void) {
+    return -1;
+}
+
+void backend_wake(void) {
+    if (g_headless) return;
+    HWND hwnd = __atomic_load_n(&g_hwnd, __ATOMIC_ACQUIRE);
+    if (!hwnd) return;
+    if (__atomic_exchange_n(&g_wake_pending, 1, __ATOMIC_ACQ_REL) == 0) {
+        PostMessageW(hwnd, WM_FASTC_WAKE, 0, 0);
+    }
 }
 
 void backend_wait_events(int timeout_ms) {
@@ -3244,6 +3454,7 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
     if (g_headless) return;
     if (out) {
         ui_set_theme_preset((UIThemeId)Clamp(0, out->theme_id, UI_THEME_COUNT - 1));
+        win_sync_titlebar_theme(g_hwnd, ui_theme()->is_light ? 0 : 1);
         backend_sync_window(out);
         backend_set_cursor(out->cursor_kind);
         g_ime_active = out->ime_active ? 1 : 0;
@@ -3262,9 +3473,14 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
     float font_px = (out && out->font_px > 0.0f) ? out->font_px : 14.0f;
     if (g_sw_mode) {
         sw_render_frame(ds, out, mp, win_w, win_h, font_px);
+        win_reveal_if_pending();
         return;
     }
-    if (!g_swap || !g_d3d_ready) return;
+    if (!g_swap || !g_d3d_ready) {
+        g_rt.force_redraw = 1;
+        win_reveal_if_pending();
+        return;
+    }
     g_d3d_device_lost = 0;
     render_draw_stream(ds, win_w, win_h, font_px);
     if (g_d3d_device_lost) {
@@ -3273,13 +3489,20 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
         } else {
             g_rt.force_redraw = 1;
         }
+        win_reveal_if_pending();
+        return;
+    }
+    if (!g_rtv) {
+        g_rt.force_redraw = 1;
+        win_reveal_if_pending();
         return;
     }
     render_tooltip(out, mp, win_w, win_h);
-    HRESULT hr = IDXGISwapChain_Present(g_swap, 1, 0);
+    HRESULT hr = IDXGISwapChain_Present(g_swap, g_in_live_repaint ? 0 : 1, 0);
     if (hr == DXGI_STATUS_OCCLUDED) {
         g_d3d_recovery_attempts = 0;
-        Sleep(16);
+        win_reveal_if_pending();
+        if (!g_in_live_repaint) Sleep(16);
     } else if (d3d_is_device_lost(hr)) {
         d3d_handle_device_lost(g_phys_w, g_phys_h);
         if (g_sw_mode) {
@@ -3287,7 +3510,12 @@ void backend_present(const DrawStream *ds, const FrameOutput *out, Vec2 mp, int 
         } else {
             g_rt.force_redraw = 1;
         }
+        win_reveal_if_pending();
     } else if (SUCCEEDED(hr)) {
         g_d3d_recovery_attempts = 0;
+        win_reveal_if_pending();
+    } else {
+        g_rt.force_redraw = 1;
+        win_reveal_if_pending();
     }
 }

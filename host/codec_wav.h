@@ -46,6 +46,7 @@ typedef struct {
     b32         is_w64;
     u64         data_offset;
     u64         data_bytes;
+    u64         fact_frames;
     u64         total_pcm_frames;
     u64         cursor_frame;
     u64         stream_pos;
@@ -265,6 +266,9 @@ static b32 fc_wav_parse_fmt(FcWav *w, u64 chunk_bytes) {
         }
         u16 spb = (to_read >= 20u) ? fc_wav_u16_le(buf + 18) : 0u;
         u32 calc_spb = 1u + (((u32)ba - (u32)ch * 4u) * 2u) / (u32)ch;
+        if (calc_spb == 0u || calc_spb > 65535u) {
+            return 0;
+        }
         if (spb == 0u || spb > calc_spb) {
             spb = (u16)calc_spb;
         }
@@ -275,6 +279,9 @@ static b32 fc_wav_parse_fmt(FcWav *w, u64 chunk_bytes) {
         }
         u16 spb = (to_read >= 20u) ? fc_wav_u16_le(buf + 18) : 0u;
         u32 calc_spb = 2u + (((u32)ba - (u32)ch * 7u) * 2u) / (u32)ch;
+        if (calc_spb == 0u || calc_spb > 65535u) {
+            return 0;
+        }
         if (spb == 0u || spb > calc_spb) {
             spb = (u16)calc_spb;
         }
@@ -313,17 +320,18 @@ static u64 fc_wav_calc_frames(const FcWav *w, u64 data_bytes, u64 fact_frames) {
         u64 spb = (u64)w->samples_per_block;
         u64 ba = (u64)w->block_align;
         u64 hdr = (w->format_tag == FC_WAV_FMT_IMA_ADPCM) ? (4u * (u64)w->channels) : (7u * (u64)w->channels);
+        u64 max_frames = 0x7FFFFFFFFFFFFFFFULL;
         u64 full_blocks = data_bytes / ba;
         u64 tail = data_bytes % ba;
-        u64 frames = full_blocks * spb;
+        u64 frames = (spb > 0u && full_blocks > max_frames / spb) ? max_frames : (full_blocks * spb);
         if (tail >= hdr) {
             u64 base = (w->format_tag == FC_WAV_FMT_IMA_ADPCM) ? 1u : 2u;
             u64 extra = ((tail - hdr) * 2u) / (u64)w->channels;
-            u64 pf = base + extra;
+            u64 pf = (extra > max_frames - base) ? max_frames : (base + extra);
             if (pf > spb) {
                 pf = spb;
             }
-            frames += pf;
+            frames = (pf > max_frames - frames) ? max_frames : (frames + pf);
         }
         if (fact_frames > 0u && fact_frames < frames) {
             return fact_frames;
@@ -478,15 +486,27 @@ static b32 fc_wav_init(FcWav *w, FcWavReadFn read_cb, FcWavSeekFn seek_cb, void 
     u64 fframes = (is_rf64 && have_ds64 && ds64_sample_count > 0u)
         ? ds64_sample_count
         : fact_frames;
+    w->fact_frames = fframes;
     w->total_pcm_frames = fc_wav_calc_frames(w, w->data_bytes, fframes);
     w->cursor_frame = 0u;
     fc_wav_reset_adpcm(w);
     return fc_wav_seek_abs(w, w->data_offset);
 }
 
+static void fc_wav_clamp_file_size(FcWav *w, u64 file_size) {
+    if (!w) {
+        return;
+    }
+    u64 avail = (file_size > w->data_offset) ? (file_size - w->data_offset) : 0u;
+    if (w->data_bytes > avail) {
+        w->data_bytes = avail;
+        w->total_pcm_frames = fc_wav_calc_frames(w, w->data_bytes, w->fact_frames);
+    }
+}
+
 static i32 fc_wav_ms_calc(i32 p0, i32 p1, i32 c1, i32 c2, i32 nib, i32 delta) {
-    i32 pred = ((p1 * c1) + (p0 * c2)) >> 8;
-    i64 val = (i64)pred + (i64)nib * (i64)delta;
+    i64 pred = (((i64)p1 * (i64)c1) + ((i64)p0 * (i64)c2)) >> 8;
+    i64 val = pred + (i64)nib * (i64)delta;
     if (val < -32768) {
         return -32768;
     }

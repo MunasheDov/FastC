@@ -39,11 +39,11 @@ internal void mp_draw_col_guide(App *app, DrawRect bounds, void *raw) {
     app_rect(app, cx - 0.5f, (f32)bounds.y, 1.0f, (f32)bounds.h, col);
 }
 
-internal b32 mp_paint_rm_has(const AppState *st, i32 r) {
+internal b32 mp_paint_rm_has(const AppState *st, i32 pidx) {
     if (st->paint_rm_start < 0 || st->paint_last_row < 0) return 0;
     i32 lo = Min(st->paint_rm_start, st->paint_last_row);
     i32 hi = Max(st->paint_rm_start, st->paint_last_row);
-    return r >= lo && r <= hi;
+    return pidx >= lo && pidx <= hi;
 }
 
 internal void mp_commit_paint_remove(App *app, AppState *st, const MediaAPI *m, const MediaView *v) {
@@ -55,8 +55,7 @@ internal void mp_commit_paint_remove(App *app, AppState *st, const MediaAPI *m, 
     i32 hi = Max(st->paint_rm_start, st->paint_last_row);
     if (m->undo_begin_group) m->undo_begin_group();
     b32 any = 0;
-    for (i32 r = hi; r >= lo; --r) {
-        i32 pidx = st->paint_rm_base + r;
+    for (i32 pidx = hi; pidx >= lo; --pidx) {
         if (pidx >= 0 && (u32)pidx < v->playlist_count) {
             if (!any) {
                 mp_record_media_undo(app, st);
@@ -71,7 +70,7 @@ internal void mp_commit_paint_remove(App *app, AppState *st, const MediaAPI *m, 
 }
 
 internal void mp_open_folder_modal(AppState *st, const MediaAPI *m, const MediaView *v) {
-    st->col_menu_open = 0;
+    mp_dismiss_menus_and_previews(st);
     st->modal = MODAL_FOLDER;
     st->modal_choice = 0;
     st->modal_scroll = 0;
@@ -86,7 +85,7 @@ internal void mp_open_folder_modal(AppState *st, const MediaAPI *m, const MediaV
 }
 
 internal void mp_open_palette_modal(AppState *st) {
-    st->col_menu_open = 0;
+    mp_dismiss_menus_and_previews(st);
     st->modal = MODAL_PALETTE;
     st->modal_choice = 0;
     st->modal_scroll = 0;
@@ -95,7 +94,10 @@ internal void mp_open_palette_modal(AppState *st) {
 }
 
 internal void mp_open_soundfonts_modal(AppState *st, const MediaAPI *m) {
-    st->col_menu_open = 0;
+    mp_dismiss_menus_and_previews(st);
+    MemoryZero(&g_sfm_vlist, sizeof(g_sfm_vlist));
+    g_sfm_drag_mode = 0;
+    g_sfm_has_sb_bounds = 0;
     st->modal = MODAL_SOUNDFONTS;
     st->modal_choice = 0;
     st->sf_modal_scroll = 0;
@@ -109,7 +111,7 @@ internal void mp_open_soundfonts_modal(AppState *st, const MediaAPI *m) {
 
 internal void mp_open_sf_picker_modal(AppState *st, const MediaAPI *m, const MediaView *v,
                                       i32 return_modal, b32 set_as_default) {
-    st->col_menu_open = 0;
+    mp_dismiss_menus_and_previews(st);
     st->modal = MODAL_SF_PICKER;
     st->sf_picker_return_modal = return_modal;
     st->sf_picker_set_default = set_as_default ? 1 : 0;
@@ -370,9 +372,11 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
     switch (action) {
         case MP_ACT_OPEN_FOLDER:
             if (st->modal == MODAL_FOLDER) {
+                mp_dismiss_menus_and_previews(st);
                 st->modal = MODAL_NONE;
                 ui_focus(app, NULL);
             } else if (m && m->open_native_picker) {
+                mp_dismiss_menus_and_previews(st);
                 m->open_native_picker(MEDIA_BROWSE_DIR, v->music_dir, 0, 0);
             } else {
                 mp_open_folder_modal(st, m, v);
@@ -380,6 +384,7 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
             break;
         case MP_ACT_COMMAND_PALETTE:
             if (st->modal == MODAL_PALETTE) {
+                mp_dismiss_menus_and_previews(st);
                 st->modal = MODAL_NONE;
                 ui_focus(app, NULL);
             } else {
@@ -395,6 +400,7 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
         case MP_ACT_OPEN_UPDATER: {
             const UpdaterAPI *u = (app->host && app->host->updater) ? app->host->updater : NULL;
             const UpdaterView *uv = u ? u->view : NULL;
+            mp_dismiss_menus_and_previews(st);
             st->modal = MODAL_UPDATER;
             if (uv) {
                 s8_copy_z(s8_from_cstr(uv->feed_url), st->upd_url_buf, sizeof(st->upd_url_buf));
@@ -408,6 +414,10 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
         } break;
         case MP_ACT_OPEN_SOUNDFONTS:
             if (st->modal == MODAL_SOUNDFONTS) {
+                mp_dismiss_menus_and_previews(st);
+                MemoryZero(&g_sfm_vlist, sizeof(g_sfm_vlist));
+                g_sfm_drag_mode = 0;
+                g_sfm_has_sb_bounds = 0;
                 st->modal = MODAL_NONE;
                 ui_focus(app, NULL);
             } else {
@@ -416,6 +426,7 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
             break;
         case MP_ACT_ADD_SOUNDFONT: {
             b32 active_midi = (v->has_track && v->track_format == MEDIA_FMT_MIDI) ? 1 : 0;
+            mp_dismiss_menus_and_previews(st);
             st->sf_picker_return_modal = MODAL_NONE;
             if (m && m->open_native_picker) {
                 m->open_native_picker(MEDIA_BROWSE_SOUNDFONT, v->music_dir, active_midi, active_midi ? 0 : 1);
@@ -425,20 +436,22 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
         } break;
         case MP_ACT_OPEN_HELP:
             if (st->modal == MODAL_HELP) {
+                mp_dismiss_menus_and_previews(st);
                 st->modal = MODAL_NONE;
                 ui_focus(app, NULL);
             } else if (st->modal == MODAL_NONE) {
-                st->col_menu_open = 0;
+                mp_dismiss_menus_and_previews(st);
                 st->modal = MODAL_HELP;
                 ui_focus(app, NULL);
             }
             break;
         case MP_ACT_OPEN_OPTIONS:
             if (st->modal == MODAL_OPTIONS) {
+                mp_dismiss_menus_and_previews(st);
                 st->modal = MODAL_NONE;
                 ui_focus(app, NULL);
             } else if (st->modal == MODAL_NONE) {
-                st->col_menu_open = 0;
+                mp_dismiss_menus_and_previews(st);
                 st->modal = MODAL_OPTIONS;
                 ui_focus(app, NULL);
             }
@@ -543,18 +556,22 @@ internal void mp_dispatch_action(App *app, AppState *st, const MediaAPI *m, cons
             break;
         case MP_ACT_CROP_IN:
             if (v->has_track && m->set_crop) {
+                f32 next_in = Clamp(0.0f, cur_pos, Max(0.0f, eff_end - 0.15f));
                 mp_record_media_undo(app, st);
-                m->set_crop(cur_pos, cur_ce, 1);
-                mp_opt_crop(st, v, cur_pos, cur_ce);
+                m->set_crop(next_in, cur_ce, 1);
+                mp_opt_crop(st, v, next_in, cur_ce);
                 if (env && env->media_cmd_sent) *env->media_cmd_sent = 1;
                 undo_commit(app);
             }
             break;
         case MP_ACT_CROP_OUT:
             if (v->has_track && m->set_crop) {
+                f32 dur = Max(0.0f, v->duration_sec);
+                f32 min_out = (dur > 0.15f) ? Min(dur, cur_cs + 0.15f) : dur;
+                f32 next_out = Clamp(min_out, cur_pos, dur);
                 mp_record_media_undo(app, st);
-                m->set_crop(cur_cs, cur_pos, 1);
-                mp_opt_crop(st, v, cur_cs, cur_pos);
+                m->set_crop(cur_cs, next_out, 1);
+                mp_opt_crop(st, v, cur_cs, next_out);
                 if (env && env->media_cmd_sent) *env->media_cmd_sent = 1;
                 undo_commit(app);
             }

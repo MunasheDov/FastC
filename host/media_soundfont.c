@@ -284,8 +284,20 @@ static void media_sf_catalog_add_or_merge_locked(const char *raw_path, const cha
         }
     }
 
-    /* Deduplicate byte-identical SoundFont copies across different discovery directories. */
-    if (!missing && file_size > 0ULL) {
+    /* Deduplicate byte-identical SoundFont copies across different discovery directories,
+     * but never hide a user-added SoundFont or an actively referenced default/override path. */
+    b32 is_active_ref = (source == MEDIA_SF_SRC_USER_ADDED) ||
+                        (g_media.sf_default_ref[0] && media_path_eq(g_media.sf_default_ref, canon));
+    if (!is_active_ref) {
+        for (u32 i = 0; i < g_media.sf_override_count; ++i) {
+            if (g_media.sf_overrides[i].sf_ref &&
+                media_path_eq(g_media.sf_overrides[i].sf_ref, canon)) {
+                is_active_ref = 1;
+                break;
+            }
+        }
+    }
+    if (!missing && file_size > 0ULL && !is_active_ref) {
         u64 probe_hash = content_hash;
         for (u32 i = 0; i < g_media.sf_catalog_count; ++i) {
             SoundFontItem *it = &g_media.sf_catalog[i];
@@ -428,15 +440,8 @@ static i32 media_sf_find_heal_candidate_locked(const char *missing_path, u64 wan
             }
         }
     }
-    if (missing_path && missing_path[0]) {
-        for (u32 i = 0; i < g_media.sf_catalog_count; ++i) {
-            SoundFontItem *it = &g_media.sf_catalog[i];
-            if (it->missing) continue;
-            if (media_basename_eq(it->path, missing_path)) {
-                return (i32)i;
-            }
-        }
-    }
+    /* Do NOT match by basename alone when neither content_hash nor file_size is known,
+     * so unmounted drives never silently rewrite user overrides to a different SoundFont. */
     return -1;
 }
 
@@ -601,7 +606,16 @@ void media_sf_discover_and_heal_locked(b32 *out_healed) {
     if (g_media.sf_default_ref[0] && !cstr_eq(g_media.sf_default_ref, MEDIA_SF_OPL3_REF)) {
         OsStat st;
         if (!os_stat(g_media.sf_default_ref, &st) || !st.exists || !st.is_file) {
-            i32 cand = media_sf_find_heal_candidate_locked(g_media.sf_default_ref, 0ULL, 0ULL);
+            u64 def_hash = 0ULL;
+            u64 def_size = 0ULL;
+            for (u32 i = 0; i < g_media.sf_user_count; ++i) {
+                if (g_media.sf_users[i].path && media_path_eq(g_media.sf_users[i].path, g_media.sf_default_ref)) {
+                    def_hash = g_media.sf_users[i].content_hash;
+                    def_size = g_media.sf_users[i].file_size;
+                    break;
+                }
+            }
+            i32 cand = media_sf_find_heal_candidate_locked(g_media.sf_default_ref, def_hash, def_size);
             if (cand >= 0) {
                 const SoundFontItem *hit = &g_media.sf_catalog[cand];
                 char old_def[MEDIA_PATH_MAX];

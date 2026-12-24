@@ -19,6 +19,9 @@ extern void *dlopen(const char *filename, i32 flags);
 #define MPRIS_DBUS_ERR_UNKNOWN_IF   "org.freedesktop.DBus.Error.UnknownInterface"
 #define MPRIS_DBUS_ERR_UNKNOWN_PROP "org.freedesktop.DBus.Error.UnknownProperty"
 #define MPRIS_DBUS_ERR_READ_ONLY    "org.freedesktop.DBus.Error.PropertyReadOnly"
+#define MPRIS_DBUS_ERR_FAILED       "org.freedesktop.DBus.Error.Failed"
+
+#define MPRIS_DBUS_DISPATCH_DATA_REMAINS 0
 
 #define MPRIS_DBUS_BUS_SESSION                 0
 #define MPRIS_DBUS_HANDLER_RESULT_HANDLED      0
@@ -98,6 +101,8 @@ typedef struct {
                                           void *user_data, MprisDBusError *error);
     u32  (*conn_unregister_object_path)(MprisDBusConn *conn, const char *path);
     u32  (*conn_read_write_dispatch)(MprisDBusConn *conn, i32 timeout_ms);
+    i32  (*conn_get_dispatch_status)(MprisDBusConn *conn);
+    i32  (*conn_dispatch)(MprisDBusConn *conn);
     u32  (*conn_send)(MprisDBusConn *conn, MprisDBusMsg *msg, u32 *serial);
     void (*conn_flush)(MprisDBusConn *conn);
     void (*conn_close)(MprisDBusConn *conn);
@@ -199,16 +204,89 @@ global const char g_mpris_introspect_xml[] =
     "  </interface>\n"
     "</node>\n";
 
-internal void mpris_copy_cstr(char *dst, usize cap, const char *src) {
+internal void mpris_copy_utf8_safe(char *dst, usize cap, const char *src) {
     if (!dst || cap == 0) return;
     if (!src) {
         dst[0] = '\0';
         return;
     }
-    usize n = (usize)cstr_len(src);
-    if (n >= cap) n = cap - 1;
-    if (n > 0) MemoryCopy(dst, src, n);
-    dst[n] = '\0';
+    usize limit = cap - 1;
+    usize i = 0;
+    usize w = 0;
+    while (src[i] != '\0' && w < limit) {
+        u8 b0 = (u8)src[i];
+        if (b0 < 0x80u) {
+            dst[w++] = (char)b0;
+            i += 1;
+            continue;
+        }
+        if ((b0 & 0xE0u) == 0xC0u) {
+            u8 b1 = (u8)src[i + 1];
+            if (b0 >= 0xC2u && (b1 & 0xC0u) == 0x80u) {
+                if (w + 2 > limit) break;
+                dst[w++] = (char)b0;
+                dst[w++] = (char)b1;
+                i += 2;
+                continue;
+            }
+            dst[w++] = '?';
+            i += 1;
+            continue;
+        }
+        if ((b0 & 0xF0u) == 0xE0u) {
+            u8 b1 = (u8)src[i + 1];
+            u8 b2 = (b1 != 0u) ? (u8)src[i + 2] : 0u;
+            b32 ok_seq = ((b1 & 0xC0u) == 0x80u) && ((b2 & 0xC0u) == 0x80u);
+            if (ok_seq) {
+                u32 cp = ((u32)(b0 & 0x0Fu) << 12) |
+                         ((u32)(b1 & 0x3Fu) << 6) |
+                         (u32)(b2 & 0x3Fu);
+                if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) ok_seq = 0;
+            }
+            if (ok_seq) {
+                if (w + 3 > limit) break;
+                dst[w++] = (char)b0;
+                dst[w++] = (char)b1;
+                dst[w++] = (char)b2;
+                i += 3;
+                continue;
+            }
+            dst[w++] = '?';
+            i += 1;
+            continue;
+        }
+        if ((b0 & 0xF8u) == 0xF0u) {
+            u8 b1 = (u8)src[i + 1];
+            u8 b2 = (b1 != 0u) ? (u8)src[i + 2] : 0u;
+            u8 b3 = (b2 != 0u) ? (u8)src[i + 3] : 0u;
+            b32 ok_seq = (b0 <= 0xF4u) &&
+                         ((b1 & 0xC0u) == 0x80u) &&
+                         ((b2 & 0xC0u) == 0x80u) &&
+                         ((b3 & 0xC0u) == 0x80u);
+            if (ok_seq) {
+                u32 cp = ((u32)(b0 & 0x07u) << 18) |
+                         ((u32)(b1 & 0x3Fu) << 12) |
+                         ((u32)(b2 & 0x3Fu) << 6) |
+                         (u32)(b3 & 0x3Fu);
+                if (cp < 0x10000u || cp > 0x10FFFFu) ok_seq = 0;
+            }
+            if (ok_seq) {
+                if (w + 4 > limit) break;
+                dst[w++] = (char)b0;
+                dst[w++] = (char)b1;
+                dst[w++] = (char)b2;
+                dst[w++] = (char)b3;
+                i += 4;
+                continue;
+            }
+            dst[w++] = '?';
+            i += 1;
+            continue;
+        }
+        dst[w++] = '?';
+        i += 1;
+    }
+    dst[w] = '\0';
 }
 
 internal const char *mpris_playback_status(void) {
@@ -250,6 +328,8 @@ internal b32 mpris_load_dbus(void) {
     ok = ok && mpris_load_sym(lib, (void **)&a->conn_try_register_object_path, "dbus_connection_try_register_object_path");
     ok = ok && mpris_load_sym(lib, (void **)&a->conn_unregister_object_path, "dbus_connection_unregister_object_path");
     ok = ok && mpris_load_sym(lib, (void **)&a->conn_read_write_dispatch, "dbus_connection_read_write_dispatch");
+    (void)mpris_load_sym(lib, (void **)&a->conn_get_dispatch_status, "dbus_connection_get_dispatch_status");
+    (void)mpris_load_sym(lib, (void **)&a->conn_dispatch, "dbus_connection_dispatch");
     ok = ok && mpris_load_sym(lib, (void **)&a->conn_send, "dbus_connection_send");
     ok = ok && mpris_load_sym(lib, (void **)&a->conn_flush, "dbus_connection_flush");
     ok = ok && mpris_load_sym(lib, (void **)&a->conn_close, "dbus_connection_close");
@@ -574,13 +654,17 @@ internal i32 mpris_handle_prop_get_all(MprisDBusConn *conn, MprisDBusMsg *msg) {
     a->iter_get_basic(&args, &iface);
 
     MprisDBusMsg *reply = a->msg_new_method_return(msg);
-    if (!reply) return MPRIS_DBUS_HANDLER_RESULT_HANDLED;
+    if (!reply) {
+        mpris_reply_error(conn, msg, MPRIS_DBUS_ERR_FAILED, "Failed allocating reply");
+        return MPRIS_DBUS_HANDLER_RESULT_HANDLED;
+    }
 
     MprisDBusMessageIter out;
     MprisDBusMessageIter dict;
     a->iter_init_append(reply, &out);
     if (!a->iter_open_container(&out, MPRIS_DBUS_TYPE_ARRAY, "{sv}", &dict)) {
         a->msg_unref(reply);
+        mpris_reply_error(conn, msg, MPRIS_DBUS_ERR_FAILED, "Failed opening properties container");
         return MPRIS_DBUS_HANDLER_RESULT_HANDLED;
     }
 
@@ -596,8 +680,15 @@ internal i32 mpris_handle_prop_get_all(MprisDBusConn *conn, MprisDBusMsg *msg) {
         return MPRIS_DBUS_HANDLER_RESULT_HANDLED;
     }
 
-    if (!ok || !a->iter_close_container(&out, &dict)) {
+    if (!ok) {
+        a->iter_abandon_container(&out, &dict);
         a->msg_unref(reply);
+        mpris_reply_error(conn, msg, MPRIS_DBUS_ERR_FAILED, "Failed building properties reply");
+        return MPRIS_DBUS_HANDLER_RESULT_HANDLED;
+    }
+    if (!a->iter_close_container(&out, &dict)) {
+        a->msg_unref(reply);
+        mpris_reply_error(conn, msg, MPRIS_DBUS_ERR_FAILED, "Failed closing properties container");
         return MPRIS_DBUS_HANDLER_RESULT_HANDLED;
     }
 
@@ -692,8 +783,12 @@ internal void mpris_emit_properties_changed(b32 include_meta) {
         a->msg_unref(sig);
         return;
     }
-    if (!mpris_append_player_props(&changed, 0, include_meta) ||
-        !a->iter_close_container(&args, &changed)) {
+    if (!mpris_append_player_props(&changed, 0, include_meta)) {
+        a->iter_abandon_container(&args, &changed);
+        a->msg_unref(sig);
+        return;
+    }
+    if (!a->iter_close_container(&args, &changed)) {
         a->msg_unref(sig);
         return;
     }
@@ -721,8 +816,8 @@ b32 mpris_init(const char *identity, const MprisCallbacks *cb) {
     if (!mpris_load_dbus()) return 0;
 
     if (cb) g_mpris.cb = *cb;
-    mpris_copy_cstr(g_mpris.identity, sizeof(g_mpris.identity),
-                    (identity && identity[0] != '\0') ? identity : "FastC");
+    mpris_copy_utf8_safe(g_mpris.identity, sizeof(g_mpris.identity),
+                         (identity && identity[0] != '\0') ? identity : "FastC");
 
     MprisDBusApi *a = &g_mpris.api;
     MprisDBusError err;
@@ -760,8 +855,6 @@ b32 mpris_init(const char *identity, const MprisCallbacks *cb) {
     if (!a->conn_try_register_object_path(conn, MPRIS_OBJ_PATH, &vtable, NULL, &err) ||
         a->error_is_set(&err)) {
         a->error_free(&err);
-        a->bus_release_name(conn, g_mpris.bus_name, &err);
-        a->error_free(&err);
         a->conn_close(conn);
         a->conn_unref(conn);
         os_lib_close(g_mpris.lib);
@@ -785,10 +878,15 @@ void mpris_update(const MprisState *st) {
     const char *title = st->title ? st->title : "";
     const char *artist = st->artist ? st->artist : "";
 
+    char clean_title[sizeof(g_mpris.title)];
+    char clean_artist[sizeof(g_mpris.artist)];
+    mpris_copy_utf8_safe(clean_title, sizeof(clean_title), title);
+    mpris_copy_utf8_safe(clean_artist, sizeof(clean_artist), artist);
+
     b32 meta_changed = (has_track != g_mpris.has_track) ||
                        (st->track_hash != g_mpris.track_hash) ||
-                       !cstr_eq(g_mpris.title, title) ||
-                       !cstr_eq(g_mpris.artist, artist);
+                       !cstr_eq(g_mpris.title, clean_title) ||
+                       !cstr_eq(g_mpris.artist, clean_artist);
     b32 state_changed = meta_changed ||
                         (playing != g_mpris.playing) ||
                         (paused != g_mpris.paused) ||
@@ -801,8 +899,8 @@ void mpris_update(const MprisState *st) {
     g_mpris.track_hash = st->track_hash;
     g_mpris.duration_sec = st->duration_sec;
     g_mpris.position_sec = st->position_sec;
-    mpris_copy_cstr(g_mpris.title, sizeof(g_mpris.title), title);
-    mpris_copy_cstr(g_mpris.artist, sizeof(g_mpris.artist), artist);
+    mpris_copy_utf8_safe(g_mpris.title, sizeof(g_mpris.title), clean_title);
+    mpris_copy_utf8_safe(g_mpris.artist, sizeof(g_mpris.artist), clean_artist);
 
     if (state_changed) {
         mpris_emit_properties_changed(meta_changed);
@@ -811,8 +909,17 @@ void mpris_update(const MprisState *st) {
 
 void mpris_poll(void) {
     if (!g_mpris.active || !g_mpris.conn) return;
-    if (!g_mpris.api.conn_read_write_dispatch(g_mpris.conn, 0)) {
+    MprisDBusApi *a = &g_mpris.api;
+    if (!a->conn_read_write_dispatch(g_mpris.conn, 0)) {
         mpris_shutdown();
+        return;
+    }
+    if (a->conn_get_dispatch_status && a->conn_dispatch) {
+        for (i32 i = 0; i < 31; ++i) {
+            if (!g_mpris.active || !g_mpris.conn) break;
+            if (a->conn_get_dispatch_status(g_mpris.conn) != MPRIS_DBUS_DISPATCH_DATA_REMAINS) break;
+            (void)a->conn_dispatch(g_mpris.conn);
+        }
     }
 }
 
@@ -821,13 +928,8 @@ void mpris_shutdown(void) {
 
     MprisDBusApi *a = &g_mpris.api;
     if (g_mpris.conn) {
-        MprisDBusError err;
-        a->error_init(&err);
         a->conn_unregister_object_path(g_mpris.conn, MPRIS_OBJ_PATH);
-        if (g_mpris.bus_name[0] != '\0') {
-            a->bus_release_name(g_mpris.conn, g_mpris.bus_name, &err);
-            a->error_free(&err);
-        }
+        /* Closing the private connection releases any owned bus name without a blocking round-trip. */
         a->conn_close(g_mpris.conn);
         a->conn_unref(g_mpris.conn);
     }
