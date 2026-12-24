@@ -3126,7 +3126,8 @@ static LRESULT CALLBACK win_instance_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LP
 }
 
 static b32 win_instance_try_send(const wchar_t *cls_name, const void *msg, usize len) {
-    HWND target = FindWindowW(cls_name, NULL);
+    HWND target = FindWindowExW(HWND_MESSAGE, NULL, cls_name, NULL);
+    if (!target) target = FindWindowW(cls_name, NULL);
     if (!target) return 0;
     DWORD owner_pid = 0;
     GetWindowThreadProcessId(target, &owner_pid);
@@ -3232,11 +3233,13 @@ int os_instance_try_forward_or_claim(const char *app_name, const void *msg, usiz
 
 isize os_instance_server_poll(OsInstanceServer *srv, void *buf, usize cap) {
     if (!srv || !srv->hwnd) return 0;
-    MSG msg;
-    for (u32 i = 0; i < 8u; ++i) {
-        if (!PeekMessageW(&msg, srv->hwnd, 0, 0, PM_REMOVE)) break;
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+    if (srv->queue_count == 0) {
+        MSG msg;
+        for (u32 i = 0; i < 8u; ++i) {
+            if (!PeekMessageW(&msg, srv->hwnd, 0, 0, PM_REMOVE)) break;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
     }
     if (srv->queue_count == 0) return 0;
     u32 slot = srv->queue_head;

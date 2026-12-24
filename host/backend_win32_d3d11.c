@@ -26,7 +26,6 @@
 #include <shobjidl.h>
 #include <d3d11.h>
 #include <dxgi.h>
-#include <dxgi1_3.h>
 #include <d3dcompiler.h>
 #include <math.h>
 #include <stddef.h>
@@ -47,9 +46,6 @@
 /* ---- GUIDs (defined locally so zero extra dxguid/uuid link deps are needed) ---- */
 static const GUID FASTC_IID_IDXGIFactory = {
     0x7b7166ecu, 0x21c7u, 0x44aeu, {0xb2u, 0x1au, 0xc9u, 0xaeu, 0x32u, 0x1au, 0xe3u, 0x69u}
-};
-static const GUID FASTC_IID_IDXGIDevice3 = {
-    0x6007896cu, 0x3244u, 0x4afdu, {0xbfu, 0x18u, 0xa6u, 0xd3u, 0xbeu, 0xdau, 0x50u, 0x23u}
 };
 static const GUID FASTC_IID_ID3D11Texture2D = {
     0x6f15aaf2u, 0xd208u, 0x4e89u, {0x9au, 0xb4u, 0x48u, 0x95u, 0x35u, 0xd3u, 0x4fu, 0x9cu}
@@ -2426,20 +2422,11 @@ static void win_set_mouse(LPARAM lp) {
     g_rt.in.mouse_pos.y = (f32)GET_Y_LPARAM(lp) / g_dpi_scale;
 }
 
-static void d3d_trim_memory(void) {
+static void d3d_flush_idle(void) {
     if (g_ctx) {
         ID3D11DeviceContext_ClearState(g_ctx);
         ID3D11DeviceContext_Flush(g_ctx);
     }
-    if (g_dev) {
-        IDXGIDevice3 *dxgi3 = NULL;
-        if (SUCCEEDED(ID3D11Device_QueryInterface(g_dev, &FASTC_IID_IDXGIDevice3, (void **)&dxgi3)) && dxgi3) {
-            IDXGIDevice3_Trim(dxgi3);
-            IDXGIDevice3_Release(dxgi3);
-        }
-    }
-    sw_release_dib();
-    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 }
 
 static void win_sync_window_geometry(HWND hwnd) {
@@ -2565,7 +2552,7 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_SIZE: {
             if (wp == SIZE_MINIMIZED) {
                 win_sync_window_geometry(hwnd);
-                d3d_trim_memory();
+                d3d_flush_idle();
                 return 0;
             }
             int w = (int)LOWORD(lp);
@@ -2582,10 +2569,11 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_ACTIVATE:
-            if (LOWORD(wp) != WA_INACTIVE) {
+            if (LOWORD(wp) != WA_INACTIVE && HIWORD(wp) == 0) {
                 host_note_window_focus();
+                g_rt.force_redraw = 1;
             }
-            return 0;
+            break;
         case WM_ERASEBKGND:
             return 1;
         case WM_PAINT: {
@@ -2595,6 +2583,7 @@ static LRESULT CALLBACK win_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 sw_blit_to_dc(hdc);
             }
             EndPaint(hwnd, &ps);
+            if (!IsIconic(hwnd)) g_rt.force_redraw = 1;
             return 0;
         }
         case WM_CAPTURECHANGED:
@@ -3158,7 +3147,7 @@ int backend_init(int headless, int win_w, int win_h) {
         g_has_vsync = 0;
         sw_rebuild_icon_atlas();
     } else if (d3d_init_device(cw, ch)) {
-        d3d_trim_memory();
+        d3d_flush_idle();
     } else {
         g_sw_mode = 1;
         g_d3d_ready = 0;
@@ -3242,7 +3231,9 @@ void backend_wait_events(int timeout_ms) {
         Sleep((DWORD)timeout_ms);
         return;
     }
-    MsgWaitForMultipleObjects(0, NULL, FALSE, (DWORD)timeout_ms, QS_ALLINPUT);
+    MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)timeout_ms,
+                                QS_ALLINPUT | QS_ALLPOSTMESSAGE,
+                                MWMO_INPUTAVAILABLE);
 }
 
 int backend_has_vsync(void) {

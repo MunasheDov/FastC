@@ -486,6 +486,21 @@ static b32 icon_encode_png_rgba(i32 w, i32 h, const u8 *rgba, u8 *out, usize cap
     return 1;
 }
 
+static void icon_put_u32_le(u8 *dst, u32 v) {
+    dst[0] = (u8)(v & 0xFFu);
+    dst[1] = (u8)((v >> 8) & 0xFFu);
+    dst[2] = (u8)((v >> 16) & 0xFFu);
+    dst[3] = (u8)((v >> 24) & 0xFFu);
+}
+
+static u16 icon_get_u16_le(const u8 *src) {
+    return (u16)((u32)src[0] | ((u32)src[1] << 8));
+}
+
+static u32 icon_get_u32_le(const u8 *src) {
+    return (u32)src[0] | ((u32)src[1] << 8) | ((u32)src[2] << 16) | ((u32)src[3] << 24);
+}
+
 static b32 icon_encode_dib(i32 w, i32 h, const u8 *rgba, u8 *out, usize cap, usize *out_len) {
     usize xor_len = (usize)w * (usize)h * 4u;
     usize and_stride = (((usize)w + 31u) / 32u) * 4u;
@@ -493,23 +508,14 @@ static b32 icon_encode_dib(i32 w, i32 h, const u8 *rgba, u8 *out, usize cap, usi
     usize total = 40u + xor_len + and_len;
     if (total > cap) return 0;
     MemoryZero(out, total);
-    fc_png_put_u16_le(out, 40u);
-    out[4] = (u8)(w & 0xFF);
-    out[5] = (u8)((w >> 8) & 0xFF);
-    out[6] = (u8)((w >> 16) & 0xFF);
-    out[7] = (u8)((w >> 24) & 0xFF);
-    i32 h2 = h * 2;
-    out[8] = (u8)(h2 & 0xFF);
-    out[9] = (u8)((h2 >> 8) & 0xFF);
-    out[10] = (u8)((h2 >> 16) & 0xFF);
-    out[11] = (u8)((h2 >> 24) & 0xFF);
+    icon_put_u32_le(out, 40u);
+    icon_put_u32_le(out + 4u, (u32)w);
+    icon_put_u32_le(out + 8u, (u32)(h * 2));
     fc_png_put_u16_le(out + 12u, 1u);
     fc_png_put_u16_le(out + 14u, 32u);
-    u32 image_size = (u32)xor_len;
-    out[16] = (u8)(image_size & 0xFFu);
-    out[17] = (u8)((image_size >> 8) & 0xFFu);
-    out[18] = (u8)((image_size >> 16) & 0xFFu);
-    out[19] = (u8)((image_size >> 24) & 0xFFu);
+    /* Bytes 16..19 are biCompression (0 = BI_RGB); bytes 20..23 are biSizeImage. */
+    icon_put_u32_le(out + 16u, 0u);
+    icon_put_u32_le(out + 20u, (u32)xor_len);
     usize dst = 40u;
     for (i32 y = h - 1; y >= 0; y--) {
         usize row_off = (usize)y * (usize)w * 4u;
@@ -584,14 +590,8 @@ static b32 icon_build_ico(u8 *ico, usize *ico_len, u8 *rgba32) {
                 ent[3] = 0u;
                 fc_png_put_u16_le(ent + 4u, 1u);
                 fc_png_put_u16_le(ent + 6u, 32u);
-                ent[8] = (u8)(payloads[i].len & 0xFFu);
-                ent[9] = (u8)((payloads[i].len >> 8) & 0xFFu);
-                ent[10] = (u8)((payloads[i].len >> 16) & 0xFFu);
-                ent[11] = (u8)((payloads[i].len >> 24) & 0xFFu);
-                ent[12] = (u8)(offset & 0xFFu);
-                ent[13] = (u8)((offset >> 8) & 0xFFu);
-                ent[14] = (u8)((offset >> 16) & 0xFFu);
-                ent[15] = (u8)((offset >> 24) & 0xFFu);
+                icon_put_u32_le(ent + 8u, (u32)payloads[i].len);
+                icon_put_u32_le(ent + 12u, offset);
                 MemoryCopy(ico + offset, payloads[i].data, payloads[i].len);
                 offset += (u32)payloads[i].len;
             }
@@ -600,6 +600,42 @@ static b32 icon_build_ico(u8 *ico, usize *ico_len, u8 *rgba32) {
     }
     for (i32 i = 0; i < ICON_ENTRY_COUNT; i++) os_mem_free(payloads[i].data);
     return ok && *ico_len > 0u;
+}
+
+static b32 icon_validate_ico(const u8 *ico, usize ico_len) {
+    static const u8 PNG_SIG[8] = {0x89u, 0x50u, 0x4Eu, 0x47u, 0x0Du, 0x0Au, 0x1Au, 0x0Au};
+    usize hdr_end = (usize)ICON_HEADER_SIZE + (usize)ICON_ENTRY_SIZE * (usize)ICON_ENTRY_COUNT;
+    if (!ico || ico_len < hdr_end) return 0;
+    if (icon_get_u16_le(ico) != 0u || icon_get_u16_le(ico + 2u) != 1u ||
+        icon_get_u16_le(ico + 4u) != (u16)ICON_ENTRY_COUNT) {
+        return 0;
+    }
+    for (i32 i = 0; i < ICON_ENTRY_COUNT; i++) {
+        const u8 *ent = ico + ICON_HEADER_SIZE + i * ICON_ENTRY_SIZE;
+        i32 sz = ICON_SIZES[i];
+        u8 expect_dim = sz >= 256 ? 0u : (u8)sz;
+        if (ent[0] != expect_dim || ent[1] != expect_dim) return 0;
+        if (icon_get_u16_le(ent + 4u) != 1u || icon_get_u16_le(ent + 6u) != 32u) return 0;
+        u32 plen = icon_get_u32_le(ent + 8u);
+        u32 poff = icon_get_u32_le(ent + 12u);
+        if ((usize)poff < hdr_end || (usize)plen == 0u || (usize)poff + (usize)plen > ico_len) {
+            return 0;
+        }
+        const u8 *p = ico + poff;
+        if (sz >= 256) {
+            if (plen < 8u || !MemoryMatch(p, PNG_SIG, 8u)) return 0;
+        } else {
+            u32 xor_len = (u32)(sz * sz * 4);
+            if (plen < 40u + xor_len) return 0;
+            if (icon_get_u32_le(p) != 40u) return 0;
+            if (icon_get_u32_le(p + 4u) != (u32)sz) return 0;
+            if (icon_get_u32_le(p + 8u) != (u32)(sz * 2)) return 0;
+            if (icon_get_u16_le(p + 12u) != 1u || icon_get_u16_le(p + 14u) != 32u) return 0;
+            if (icon_get_u32_le(p + 16u) != 0u) return 0;
+            if (icon_get_u32_le(p + 20u) != xor_len) return 0;
+        }
+    }
+    return 1;
 }
 
 static u32 icon_build_blob(u8 *blob, const u8 *rgba32) {
@@ -669,7 +705,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     usize ico_len = 0u;
-    b32 ok = icon_build_ico(ico, &ico_len, rgba32);
+    b32 ok = icon_build_ico(ico, &ico_len, rgba32) && icon_validate_ico(ico, ico_len);
     u32 blob_len = 0u;
     if (ok) blob_len = icon_build_blob(blob, rgba32);
     if (ok) {

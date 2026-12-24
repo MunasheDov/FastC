@@ -21,6 +21,15 @@
 
 - [ ] **ManagerC binary cost treemap lens.** Give small agents separate tasks: extract byte attribution from release linker maps, reconcile totals including unattributed bytes, then reuse the existing treemap for file/module cost and regression deltas. Compare correctness, latency and context use against a baseline. Keep analysis data outside shipped binaries.
 
+## Win32 & Standalone Polish
+
+- [ ] **Event-driven background wakeups (`backend_wake()`).** Add a lightweight wakeup hook (`PostMessageW(g_hwnd, WM_APP, 0, 0)` on Win32; self-pipe or `eventfd` polled alongside the X11 fd on Linux) so media/scan/updater/treemap workers wake `export/main.c` immediately instead of waiting on the 120ms/250ms poll cap, while keeping idle CPU at ~0%.
+- [ ] **Stop swallowing Windows system key shortcuts.** Forward unhandled `WM_SYSKEYDOWN` / `WM_SYSKEYUP` combos (such as Alt+F4 and Alt+Space) in `host/backend_win32_d3d11.c` to `DefWindowProcW` instead of unconditionally returning `0`, only suppressing default handling for app-consumed combos like Alt+Left/Alt+Right.
+- [ ] **Live repainting during Win32 resize/move drags.** Keep rendering during `DefWindowProcW`'s modal `WM_ENTERSIZEMOVE`..`WM_EXITSIZEMOVE` loop (e.g., via a timer or paint callback) so dragging a window border does not freeze/stretch the old backbuffer until mouse-up.
+- [ ] **Eliminate Win32 startup flash & hardcoded initial title.** Defer `ShowWindow()` until after the first `backend_present()` (or present an initial themed clear frame before showing), and replace the hardcoded `L"Music Player"` initial `CreateWindowExW` title in `host/backend_win32_d3d11.c` with the app's configured name.
+- [ ] **Win10 dark/light title bar sync.** Fall back from `DwmSetWindowAttribute` attribute `20` to `19` for Win10 1809–1909 compatibility, and sync the dark/light attribute with `UITheme::is_light` when the user switches themes.
+- [ ] **Automated Win32 icon & IPC validation + `backend_set_window_icon` fallback.** Verify `LoadImageW(..., MAKEINTRESOURCEW(1), IMAGE_ICON, ...)` and `HWND_MESSAGE` single-instance forwarding in `scripts/smoke_win.sh` (or a dedicated Win32 check), clean up loaded class icons on shutdown, and implement `backend_set_window_icon()` via `CreateIconIndirect` so exported Win32 apps without an `.rc` icon still get a taskbar/window icon.
+
 ## 0. Completed: UI Look & Feel + Text Rendering (FreeType + Classic Desktop Chrome)
 - [x] Upgrade text rendering pipeline (FreeType2 `FT_LOAD_TARGET_LIGHT` hinted UTF-8 glyph atlas with kerning, dark-mode gamma alpha LUT, `JetBrainsMono` fallback, and bundled `Roboto` + `JetBrainsMono` fonts).
 - [x] Upgrade UI styling & rendering primitives (tactile `UI_RAISED`/`UI_SUNKEN` bevels, crisp 1px chamfered borders, subtle drop shadows on floating menus/modals, vertical text centering, UTF-8 ellipsis truncation, and batched vertical-gradient `GL_QUADS`).
